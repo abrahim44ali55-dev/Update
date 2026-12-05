@@ -1,13 +1,4 @@
-/*
- * SPDX-License-Identifier: GPL-3.0-or-later
- *
- * Standalone YouTube extractor using the player-JavaScript deciphering approach used by
- * NewPipeExtractor. It does not depend on NewPipeExtractor itself. Rhino is required to execute
- * YouTube's changing JavaScript signature function; see the setup note delivered with this file.
- *
- * Android use: add android.permission.INTERNET to the manifest and call extract() off the UI thread.
- * For GPL distribution obligations, retain this notice and provide the corresponding source.
- */
+
 package com.player.auido;
 
 import java.io.ByteArrayOutputStream;
