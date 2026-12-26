@@ -1,0 +1,2226 @@
+package com.cinemabox.tvlite;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Dialog;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.CaptionStyleCompat;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class MainActivity extends Activity {
+    RecyclerView rvHome, rvSearch;
+    LinearLayout searchLayer;
+    EditText etSearch;
+    TextView tvSearchTitle, tvListMessage;
+    LinearLayout pageBarLayout;
+    TextView tvPageInfo;
+    Button btnNext, btnPrev;
+
+    // Keep search, genre, and section results in independent list states.
+    enum ListMode { NONE, SEARCH, GENRE, SECTION }
+    ListMode currentMode = ListMode.NONE;
+
+    int currentGenreId = -1;
+    int currentGenrePage = 1;
+    int currentSectionPage = 1;
+    List<JSONObject> currentGenreList = new ArrayList<>();
+    List<JSONObject> currentSectionFullList = new ArrayList<>();
+    List<JSONObject> currentSectionPagedList = new ArrayList<>();
+    List<JSONObject> currentSearchList = new ArrayList<>();
+    boolean isLoadingMore = false;
+    SharedPreferences prefs;
+    static final String PREFS_NAME = "cinema_prefs";
+    Handler progressHandler = new Handler(Looper.getMainLooper());
+    boolean isPlayerDialogOpen = false;
+    long lastVideoOpenTime = 0;
+
+    // API contracts used by the existing app; requests stay on these documented routes.
+    private static final String CONTENT_API = "https://cinema.albox.co/api/v4";
+    private static final String HOME_ENDPOINT = CONTENT_API + "/home";
+    private static final String SEARCH_ENDPOINT = CONTENT_API + "/search";
+    private static final String SHOW_ENDPOINT = CONTENT_API + "/shows/shows/dynamic/";
+    private static final String GENRE_ENDPOINT = CONTENT_API + "/shows/genres/";
+    private static final String EPISODE_FILES_ENDPOINT = CONTENT_API + "/shows/episodes/";
+
+    // ==== نظام التحديث ====
+    private static final String API_URL = "https://api.github.com/repos/abrahim44ali55-dev/Update/contents";
+    private String apkDownloadUrl = "", apkFileName = "";
+    private long downloadId = -1;
+    private boolean isDownloading = false;
+
+    // ==== نظام تعيين الازرار ====
+    int[] blockedKeys = {KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_NUMPAD_ENTER};
+
+    boolean isKeyBlocked(int k){
+        for(int b: blockedKeys) if(b==k) return true;
+        return false;
+    }
+    int dp(int v){ return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
+
+    void showListMessage(String message) {
+        try {
+            Runnable update = () -> {
+                if (tvListMessage == null) return;
+                boolean visible = message != null && !message.isEmpty();
+                tvListMessage.setText(visible ? message : "");
+                tvListMessage.setVisibility(visible ? View.VISIBLE : View.GONE);
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) update.run();
+            else runOnUiThread(update);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Inline scalable line icons; keeping them here avoids extra drawable files.
+     */
+    private final class InlineVectorDrawable extends Drawable {
+        private final String name;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        InlineVectorDrawable(String iconName, int color) {
+            name = iconName == null ? "" : iconName;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.0f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override public void draw(Canvas canvas) {
+            Rect bounds = getBounds();
+            if (bounds.width() <= 0 || bounds.height() <= 0) return;
+            int save = canvas.save();
+            canvas.translate(bounds.left, bounds.top);
+            canvas.scale(bounds.width() / 24f, bounds.height() / 24f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.0f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            if ("search".equals(name)) {
+                canvas.drawCircle(10.5f, 10.5f, 6.5f, paint);
+                canvas.drawLine(15.5f, 15.5f, 21f, 21f, paint);
+            } else if ("back".equals(name)) {
+                canvas.drawLine(5f, 12f, 19f, 12f, paint);
+                canvas.drawLine(13f, 6f, 19f, 12f, paint);
+                canvas.drawLine(13f, 18f, 19f, 12f, paint);
+            } else if ("chevron".equals(name)) {
+                canvas.drawLine(19f, 12f, 5f, 12f, paint);
+                canvas.drawLine(5f, 12f, 11f, 6f, paint);
+                canvas.drawLine(5f, 12f, 11f, 18f, paint);
+            } else if ("close".equals(name)) {
+                canvas.drawLine(6f, 6f, 18f, 18f, paint);
+                canvas.drawLine(18f, 6f, 6f, 18f, paint);
+            } else if ("play".equals(name)) {
+                Path path = new Path();
+                path.moveTo(8f, 5f);
+                path.lineTo(19f, 12f);
+                path.lineTo(8f, 19f);
+                path.close();
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawPath(path, paint);
+            } else if ("download".equals(name)) {
+                canvas.drawLine(12f, 3f, 12f, 15f, paint);
+                canvas.drawLine(7f, 10f, 12f, 15f, paint);
+                canvas.drawLine(17f, 10f, 12f, 15f, paint);
+                canvas.drawLine(4f, 20f, 20f, 20f, paint);
+            } else if ("remote".equals(name)) {
+                canvas.drawRoundRect(new RectF(5f,2f,19f,22f),5f,5f,paint);
+                canvas.drawCircle(12f, 8f, 1.2f, paint);
+                canvas.drawCircle(9f, 13f, 1.1f, paint);
+                canvas.drawCircle(15f, 13f, 1.1f, paint);
+                canvas.drawCircle(12f, 17f, 1.1f, paint);
+            } else if ("settings".equals(name)) {
+                canvas.drawCircle(12f, 12f, 4.2f, paint);
+                for (int i = 0; i < 8; i++) {
+                    canvas.save();
+                    canvas.rotate(i * 45f, 12f, 12f);
+                    canvas.drawLine(12f, 2.5f, 12f, 5f, paint);
+                    canvas.drawLine(12f, 19f, 12f, 21.5f, paint);
+                    canvas.restore();
+                }
+            } else {
+                canvas.drawCircle(12f, 12f, 8f, paint);
+            }
+            canvas.restoreToCount(save);
+        }
+
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private void setVectorIcon(TextView view, String icon, boolean atStart, int color) {
+        if (view == null) return;
+        InlineVectorDrawable drawable = new InlineVectorDrawable(icon, color);
+        int size = dp(21);
+        drawable.setBounds(0, 0, size, size);
+        if (Build.VERSION.SDK_INT >= 17) {
+            if (atStart) view.setCompoundDrawablesRelative(drawable, null, null, null);
+            else view.setCompoundDrawablesRelative(null, null, drawable, null);
+        } else {
+            if (atStart) view.setCompoundDrawables(drawable, null, null, null);
+            else view.setCompoundDrawables(null, null, drawable, null);
+        }
+        view.setCompoundDrawablePadding(dp(8));
+    }
+
+    String keyName(int k){
+        try{
+            if(k==KeyEvent.KEYCODE_PROG_RED) return "احمر";
+            if(k==KeyEvent.KEYCODE_PROG_GREEN) return "اخضر";
+            if(k==KeyEvent.KEYCODE_PROG_YELLOW) return "اصفر";
+            if(k==KeyEvent.KEYCODE_PROG_BLUE) return "ازرق";
+            return KeyEvent.keyCodeToString(k).replace("KEYCODE_","");
+        }catch(Exception e){ return String.valueOf(k); }
+    }
+
+    boolean isAlive() {
+        try { return !isFinishing() && (Build.VERSION.SDK_INT < 17 || !isDestroyed()); } catch (Exception e) { return false; }
+    }
+    void safeRun(Runnable r) {
+        try { if (isAlive()) runOnUiThread(r); } catch (Exception e) {}
+    }
+
+    @Override
+    public void onBackPressed(){
+        try{
+            if(searchLayer!=null && searchLayer.getVisibility()==View.VISIBLE){
+                // رجوع تدريجي: اذا في وضع بحث او قسم، ارجع للوضع السابق بدون مسح الكل
+                if(currentMode==ListMode.SEARCH){
+                    clearSearchOnly();
+                } else if(currentMode==ListMode.GENRE || currentMode==ListMode.SECTION){
+                    clearGenreAndSectionOnly();
+                }
+                if(currentMode==ListMode.NONE){
+                    searchLayer.setVisibility(View.GONE);
+                    if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                }
+                // اذا لا يزال هناك بيانات في وضع اخر، لا تغلق الطبقة
+                if(currentMode!=ListMode.NONE) return;
+                searchLayer.setVisibility(View.GONE);
+                if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                return;
+            }
+        }catch(Exception e){}
+        try{ super.onBackPressed(); }catch(Exception e){ try{ finish(); }catch(Exception ee){} }
+    }
+
+    @Override protected void onCreate(Bundle b){
+        try {
+            super.onCreate(b);
+            setContentView(R.layout.activity_main);
+            try{ getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            downloadId = prefs.getLong("download_id", -1L);
+            rvHome=findViewById(R.id.rvHome);
+            rvSearch=findViewById(R.id.rvSearch);
+            searchLayer=findViewById(R.id.searchLayer);
+            etSearch=findViewById(R.id.etSearch);
+            tvSearchTitle=findViewById(R.id.tvSearchTitle);
+            tvListMessage=findViewById(R.id.tvListMessage);
+            if(rvHome!=null){
+                rvHome.setLayoutManager(new LinearLayoutManager(this));
+                rvHome.setFocusable(false);
+                rvHome.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                rvHome.setHasFixedSize(true);
+            }
+            if(rvSearch!=null){
+                rvSearch.setLayoutManager(new GridLayoutManager(this,3));
+                rvSearch.setFocusable(false);
+                rvSearch.setFocusableInTouchMode(false);
+                rvSearch.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                rvSearch.setHasFixedSize(true);
+                // منع خروج الفوكس من RecyclerView الى الخارج تلقائيا
+                rvSearch.setClipToPadding(false);
+            }
+            if(etSearch!=null){
+                etSearch.setFocusable(true);
+                etSearch.setFocusableInTouchMode(true);
+                etSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            }
+            try{
+                if(etSearch!=null && rvSearch!=null){
+                    etSearch.setNextFocusDownId(rvSearch.getId());
+                }
+                if(rvSearch!=null && etSearch!=null){
+                    rvSearch.setNextFocusUpId(etSearch.getId());
+                }
+                View btnDoV = findViewById(R.id.btnDoSearch);
+                if(btnDoV!=null && rvSearch!=null){
+                    btnDoV.setNextFocusDownId(rvSearch.getId());
+                }
+            }catch(Exception e){}
+
+            pageBarLayout = new LinearLayout(this);
+            pageBarLayout.setOrientation(LinearLayout.HORIZONTAL);
+            pageBarLayout.setGravity(Gravity.CENTER);
+            pageBarLayout.setPadding(dp(12),dp(12),dp(12),dp(12));
+            pageBarLayout.setBackgroundColor(Color.parseColor("#1E1E1E"));
+            pageBarLayout.setVisibility(View.GONE);
+            pageBarLayout.setFocusable(false);
+            pageBarLayout.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            if(searchLayer!=null) searchLayer.addView(pageBarLayout, new LinearLayout.LayoutParams(-1,-2));
+            btnPrev = new Button(this); btnPrev.setText("السابق"); btnPrev.setMinWidth(dp(125)); btnPrev.setMinHeight(dp(48)); btnPrev.setFocusable(true); btnPrev.setFocusableInTouchMode(true);
+            btnNext = new Button(this); btnNext.setText("التالي"); btnNext.setMinWidth(dp(125)); btnNext.setMinHeight(dp(48)); btnNext.setFocusable(true); btnNext.setFocusableInTouchMode(true);
+            tvPageInfo = new TextView(this);
+            tvPageInfo.setTextColor(Color.WHITE);
+            tvPageInfo.setPadding(dp(20),0,dp(20),0);
+            tvPageInfo.setGravity(Gravity.CENTER);
+            tvPageInfo.setTextSize(14);
+            tvPageInfo.setText("صفحة 1");
+            applyFocus(btnPrev); applyFocus(btnNext);
+            pageBarLayout.addView(btnPrev);
+            pageBarLayout.addView(tvPageInfo);
+            pageBarLayout.addView(btnNext);
+
+            // منع خروج الفوكس من ازرار الصفحات
+            btnPrev.setOnKeyListener((v,keyCode,event)->{
+                if(event.getAction()!=KeyEvent.ACTION_DOWN) return false;
+                try{
+                    if(keyCode==KeyEvent.KEYCODE_DPAD_UP){
+                        if(rvSearch!=null && rvSearch.getAdapter()!=null && rvSearch.getAdapter().getItemCount()>0){
+                            rvSearch.requestFocus();
+                            if(rvSearch.getChildCount()>0){
+                                rvSearch.getChildAt(rvSearch.getChildCount()-1).requestFocus();
+                            }
+                            return true;
+                        }
+                    }
+                    if(keyCode==KeyEvent.KEYCODE_DPAD_LEFT || keyCode==KeyEvent.KEYCODE_DPAD_RIGHT){
+                        return false; // تنقل بين ازرار البار فقط
+                    }
+                }catch(Exception e){}
+                return false;
+            });
+            btnNext.setOnKeyListener((v,keyCode,event)->{
+                if(event.getAction()!=KeyEvent.ACTION_DOWN) return false;
+                try{
+                    if(keyCode==KeyEvent.KEYCODE_DPAD_UP){
+                        if(rvSearch!=null && rvSearch.getAdapter()!=null && rvSearch.getAdapter().getItemCount()>0){
+                            rvSearch.requestFocus();
+                            if(rvSearch.getChildCount()>0){
+                                rvSearch.getChildAt(rvSearch.getChildCount()-1).requestFocus();
+                            }
+                            return true;
+                        }
+                    }
+                }catch(Exception e){}
+                return false;
+            });
+
+            btnNext.setOnClickListener(v->{
+                try{
+                    if(currentMode==ListMode.GENRE && currentGenreId!=-1){
+                        currentGenrePage++;
+                        loadGenrePage(currentGenreId, currentGenrePage, false);
+                    }else if(currentMode==ListMode.SECTION){
+                        currentSectionPage++;
+                        showSectionPage(currentSectionPage);
+                    }else if(currentMode==ListMode.SEARCH){
+                        Toast.makeText(this,"نتائج البحث صفحة واحدة",Toast.LENGTH_SHORT).show();
+                    }
+                }catch(Exception e){}
+            });
+            btnPrev.setOnClickListener(v->{
+                try{
+                    if(currentMode==ListMode.GENRE && currentGenreId!=-1){
+                        if(currentGenrePage>1){
+                            currentGenrePage--;
+                            loadGenrePage(currentGenreId, currentGenrePage, false);
+                        }
+                    }else if(currentMode==ListMode.SECTION){
+                        if(currentSectionPage>1){
+                            currentSectionPage--;
+                            showSectionPage(currentSectionPage);
+                        }
+                    }
+                }catch(Exception e){}
+            });
+            applyFocus(findViewById(R.id.btnSearch));
+            applyFocus(findViewById(R.id.btnBackSearch));
+            applyFocus(findViewById(R.id.btnDoSearch));
+            applyFocus(findViewById(R.id.btnCloseSearch));
+            View btnDoIcon = findViewById(R.id.btnDoSearch);
+            if(btnDoIcon instanceof TextView) setVectorIcon((TextView)btnDoIcon,"search",true,Color.WHITE);
+            View btnSearch = findViewById(R.id.btnSearch);
+            if(btnSearch instanceof TextView){
+                ((TextView)btnSearch).setText("");
+                setVectorIcon((TextView)btnSearch, "search", true, Color.WHITE);
+            }
+            View btnBackSearch = findViewById(R.id.btnBackSearch);
+            if(btnBackSearch instanceof TextView) setVectorIcon((TextView)btnBackSearch, "back", false, Color.WHITE);
+            View btnCloseSearch = findViewById(R.id.btnCloseSearch);
+            if(btnCloseSearch instanceof TextView){
+                ((TextView)btnCloseSearch).setText("");
+                setVectorIcon((TextView)btnCloseSearch, "close", true, Color.WHITE);
+            }
+            if(btnSearch!=null) btnSearch.setOnClickListener(v->{
+                try{
+                    currentMode = ListMode.SEARCH;
+                    if(tvSearchTitle!=null) tvSearchTitle.setText("بحث");
+                    if(searchLayer!=null) searchLayer.setVisibility(View.VISIBLE);
+                    showListMessage("");
+                    if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                    currentSearchList.clear();
+                    if(rvSearch!=null) rvSearch.setAdapter(null);
+                    if(etSearch!=null){ etSearch.setText(""); etSearch.post(()->{ try{ etSearch.requestFocus(); }catch(Exception e){} }); }
+                }catch(Exception e){}
+            });
+            View btnBack = findViewById(R.id.btnBackSearch);
+            if(btnBack!=null) btnBack.setOnClickListener(v->{
+                try{
+                    handleBackFromSearchLayer();
+                }catch(Exception e){}
+            });
+            View btnClose = findViewById(R.id.btnCloseSearch);
+            if(btnClose!=null) btnClose.setOnClickListener(v->{
+                try{
+                    handleBackFromSearchLayer();
+                }catch(Exception e){}
+            });
+            View btnDo = findViewById(R.id.btnDoSearch);
+            if(btnDo!=null){
+                btnDo.setOnClickListener(v->{
+                    try{ doSearch(); }catch(Exception e){}
+                });
+            }
+            if(etSearch!=null){
+                etSearch.setOnEditorActionListener((v,actionId,event)->{
+                    if(actionId==EditorInfo.IME_ACTION_SEARCH || actionId==EditorInfo.IME_ACTION_DONE || actionId==EditorInfo.IME_ACTION_GO || (event!=null && event.getKeyCode()==KeyEvent.KEYCODE_ENTER)){
+                        doSearch();
+                        return true;
+                    }
+                    return false;
+                });
+                etSearch.setOnKeyListener((v,keyCode,event)->{
+                    if(event.getAction()==KeyEvent.ACTION_DOWN && keyCode==KeyEvent.KEYCODE_DPAD_DOWN){
+                        if(rvSearch!=null && rvSearch.getAdapter()!=null && rvSearch.getAdapter().getItemCount()>0){
+                            rvSearch.requestFocus();
+                            if(rvSearch.getChildCount()>0) rvSearch.getChildAt(0).requestFocus();
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+            loadHome();
+        } catch (Exception e) { try{ Toast.makeText(this,"خطأ بدء: "+e.getMessage(),Toast.LENGTH_SHORT).show(); }catch(Exception ee){} }
+    }
+
+    void handleBackFromSearchLayer(){
+        try{
+            if(currentMode==ListMode.SEARCH){
+                // اذا كنت في البحث، امسح البحث فقط وارجع للوضع السابق اذا موجود
+                if(currentGenreList.size()>0 || currentSectionFullList.size()>0){
+                    // ارجع لاخر وضع كان قبل البحث
+                    if(currentGenreList.size()>0){
+                        currentMode = ListMode.GENRE;
+                        if(tvSearchTitle!=null) tvSearchTitle.setText("القسم");
+                        if(rvSearch!=null) rvSearch.setAdapter(new MovieAdapter(currentGenreList,false));
+                        if(pageBarLayout!=null) pageBarLayout.setVisibility(View.VISIBLE);
+                    }else if(currentSectionFullList.size()>0){
+                        currentMode = ListMode.SECTION;
+                        showSectionPage(currentSectionPage);
+                    }else{
+                        clearAllLists();
+                        if(searchLayer!=null) searchLayer.setVisibility(View.GONE);
+                        if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                    }
+                }else{
+                    clearAllLists();
+                    if(searchLayer!=null) searchLayer.setVisibility(View.GONE);
+                    if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                }
+            }else{
+                clearGenreAndSectionOnly();
+                if(currentMode==ListMode.NONE){
+                    if(searchLayer!=null) searchLayer.setVisibility(View.GONE);
+                    if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                }
+            }
+        }catch(Exception e){}
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        try{
+            if(event.getAction()==KeyEvent.ACTION_DOWN && event.getKeyCode()==KeyEvent.KEYCODE_BACK){
+                if(searchLayer!=null && searchLayer.getVisibility()==View.VISIBLE){
+                    handleBackFromSearchLayer();
+                    if(currentMode==ListMode.NONE){
+                        searchLayer.setVisibility(View.GONE);
+                        if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+                    }
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(event);
+        }catch(Exception e){ return false; }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults){
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        try{
+            if(requestCode==1001){
+                boolean granted = true;
+                for(int r: grantResults) if(r!=PackageManager.PERMISSION_GRANTED) granted=false;
+                if(granted){
+                    // اعادة محاولة التحميل بعد منح الاذن
+                    if(apkDownloadUrl!=null && !apkDownloadUrl.isEmpty()){
+                        startDownloadInternal();
+                    }
+                }else{
+                    Toast.makeText(this,"يجب السماح بالتخزين للتحميل",Toast.LENGTH_LONG).show();
+                }
+            }
+        }catch(Exception e){}
+    }
+
+    void applyFocus(View v){
+        try{
+            if(v==null) return;
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(true);
+            if(v instanceof TextView){
+                ((TextView)v).setMinWidth(dp(115));
+                ((TextView)v).setMinHeight(dp(48));
+                ((TextView)v).setPadding(dp(18),dp(10),dp(18),dp(10));
+                ((TextView)v).setGravity(Gravity.CENTER);
+            }
+            GradientDrawable normal=new GradientDrawable();
+            normal.setColor(Color.parseColor("#1B202A"));
+            normal.setCornerRadius(dp(14));
+            normal.setStroke(dp(1), Color.parseColor("#303744"));
+            GradientDrawable focused=new GradientDrawable();
+            focused.setColor(Color.parseColor("#252B36"));
+            focused.setCornerRadius(dp(14));
+            focused.setStroke(dp(3), Color.parseColor("#F01424"));
+            v.setBackground(normal);
+            v.setOnFocusChangeListener((view,has)->{
+                try{
+                    view.setBackground(has?focused:normal);
+                    view.setScaleX(has?1.035f:1f);
+                    view.setScaleY(has?1.035f:1f);
+                    if(Build.VERSION.SDK_INT>=21) view.setElevation(has?dp(8):0f);
+                }catch(Exception e){}
+            });
+        }catch(Exception e){}
+    }
+    void applyMovieFocus(View v){
+        try{
+            if(v==null) return;
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(true);
+            GradientDrawable normal=new GradientDrawable();
+            normal.setColor(Color.parseColor("#121720"));
+            normal.setCornerRadius(dp(18));
+            normal.setStroke(dp(1), Color.parseColor("#2A303B"));
+            GradientDrawable focused=new GradientDrawable();
+            focused.setColor(Color.parseColor("#1B222D"));
+            focused.setCornerRadius(dp(18));
+            focused.setStroke(dp(3), Color.parseColor("#F01424"));
+            v.setBackground(normal);
+            v.setPadding(dp(8),dp(8),dp(8),dp(8));
+            v.setOnFocusChangeListener((view,has)->{
+                try{
+                    view.setBackground(has?focused:normal);
+                    view.setScaleX(has?1.045f:1f);
+                    view.setScaleY(has?1.045f:1f);
+                    if(Build.VERSION.SDK_INT>=21) view.setElevation(has?dp(10):0f);
+                }catch(Exception e){}
+            });
+        }catch(Exception e){}
+    }
+    void applyListFocus(View v){
+        try{
+            if(v==null) return;
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(true);
+            if(v instanceof Button){
+                ((Button)v).setMinWidth(dp(95));
+                ((Button)v).setMinHeight(dp(44));
+                ((Button)v).setPadding(dp(14),dp(8),dp(14),dp(8));
+            }
+            GradientDrawable normal=new GradientDrawable();
+            normal.setColor(Color.parseColor("#1A1A1A"));
+            normal.setCornerRadius(dp(8));
+            normal.setStroke(dp(2), Color.parseColor("#333333"));
+            GradientDrawable focused=new GradientDrawable();
+            focused.setColor(Color.parseColor("#1A1A1A"));
+            focused.setCornerRadius(dp(8));
+            focused.setStroke(dp(3), Color.parseColor("#E50914"));
+            v.setBackground(normal);
+            v.setOnFocusChangeListener((view,has)->{
+                try{ view.setBackground(has?focused:normal); }catch(Exception e){}
+            });
+        }catch(Exception e){}
+    }
+    void styleSeasonButton(Button btn, boolean selected, boolean focused){
+        try{
+            btn.setMinWidth(dp(135));
+            btn.setMinHeight(dp(50));
+            btn.setPadding(dp(18),dp(10),dp(18),dp(10));
+            GradientDrawable d=new GradientDrawable();
+            d.setCornerRadius(dp(12));
+            if(selected){
+                d.setColor(Color.parseColor("#E50914"));
+                if(focused) d.setStroke(dp(3), Color.WHITE);
+                else d.setStroke(dp(2), Color.parseColor("#FF8A8A"));
+            }else{
+                d.setColor(Color.parseColor("#1A1A1A"));
+                if(focused) d.setStroke(dp(3), Color.parseColor("#E50914"));
+                else d.setStroke(dp(1), Color.parseColor("#333333"));
+            }
+            btn.setBackground(d);
+        }catch(Exception e){}
+    }
+    void applyPlayerFocus(View v, int normalColor){
+        try{
+            if(v==null) return;
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(true);
+            if(v instanceof Button){
+                ((Button)v).setMinWidth(dp(78));
+                ((Button)v).setMinHeight(dp(42));
+                ((Button)v).setPadding(dp(12),dp(6),dp(12),dp(6));
+            }
+            GradientDrawable normal=new GradientDrawable();
+            normal.setColor(normalColor);
+            normal.setCornerRadius(dp(8));
+            GradientDrawable focused=new GradientDrawable();
+            focused.setColor(normalColor);
+            focused.setCornerRadius(dp(8));
+            focused.setStroke(dp(3), Color.WHITE);
+            v.setBackground(normal);
+            v.setOnFocusChangeListener((view,has)->{
+                try{ view.setBackground(has?focused:normal); }catch(Exception e){}
+            });
+        }catch(Exception e){}
+    }
+    void clearSearchOnly(){
+        try{
+            currentSearchList.clear();
+            currentMode = ListMode.NONE;
+            // لا نمسح genre و section
+            if(rvSearch!=null && (currentMode==ListMode.NONE)) try{ rvSearch.setAdapter(null); }catch(Exception e){}
+        }catch(Exception e){}
+    }
+    void clearGenreAndSectionOnly(){
+        try{
+            currentGenreList.clear();
+            currentSectionFullList.clear();
+            currentSectionPagedList.clear();
+            currentGenreId=-1;
+            currentGenrePage=1;
+            currentSectionPage=1;
+            currentMode = ListMode.NONE;
+            if(rvSearch!=null) try{ rvSearch.setAdapter(null); }catch(Exception e){}
+            if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+        }catch(Exception e){}
+    }
+    void clearAllLists(){
+        try{
+            currentGenreList.clear();
+            currentSectionFullList.clear();
+            currentSectionPagedList.clear();
+            currentSearchList.clear();
+            if(rvSearch!=null) try{ rvSearch.setAdapter(null); }catch(Exception e){}
+            currentGenreId=-1;
+            currentGenrePage=1;
+            currentSectionPage=1;
+            currentMode = ListMode.NONE;
+            if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+        }catch(Exception e){}
+    }
+    void clearGenreCache(){
+        clearAllLists();
+    }
+    @Override protected void onDestroy(){
+        try{ progressHandler.removeCallbacksAndMessages(null); }catch(Exception e){}
+        try{ super.onDestroy(); }catch(Exception e){}
+        isPlayerDialogOpen = false;
+    }
+    @Override protected void onPause(){
+        super.onPause();
+        try{ if(!isPlayerDialogOpen) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        try{ getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+    }
+    // Shared GET-only JSON transport for the Cinema Box content API.
+    String get(String link)throws Exception{
+        HttpURLConnection c=null;
+        BufferedReader br=null;
+        try{
+            URL url=new URL(link);
+            c=(HttpURLConnection)url.openConnection();
+            c.setRequestProperty("User-Agent","Mozilla/5.0");
+            c.setRequestProperty("Accept","application/json");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            c.setInstanceFollowRedirects(true);
+            int code = c.getResponseCode();
+            if(code>=400) throw new Exception("HTTP "+code);
+            br=new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder sb=new StringBuilder(); String l; while((l=br.readLine())!=null) sb.append(l);
+            return sb.toString();
+        }finally{
+            try{ if(br!=null) br.close(); }catch(Exception e){}
+            try{ if(c!=null) c.disconnect(); }catch(Exception e){}
+        }
+    }
+    String getImage(JSONObject o){
+        try{
+            if(o==null) return "";
+            JSONObject s=o.optJSONObject("style"); if(s!=null){ String im=s.optString("image",""); if(!im.isEmpty()) return im; }
+            String im=o.optString("image",""); if(!im.isEmpty()) return im;
+            im=o.optString("background_image",""); if(!im.isEmpty()) return im;
+        }catch(Exception e){}
+        return "";
+    }
+    JSONArray getWatchHistory(){
+        try{
+            if(prefs==null) return new JSONArray();
+            String json = prefs.getString("watch_history", "[]");
+            if(json==null || json.isEmpty()) return new JSONArray();
+            return new JSONArray(json);
+        }catch(Exception e){ return new JSONArray(); }
+    }
+    void saveToHistory(int showId, int episodeId, String showTitle, String episodeTitle, String image, long position, long duration, int episodeNumber, int seasonNumber){
+        try{
+            if(prefs==null || episodeId==0) return;
+            JSONArray history = getWatchHistory();
+            JSONArray newHistory = new JSONArray();
+            JSONObject newItem = new JSONObject();
+            newItem.put("show_id", showId);
+            newItem.put("episode_id", episodeId);
+            newItem.put("show_title", showTitle==null?"":showTitle);
+            newItem.put("episode_title", episodeTitle==null?"":episodeTitle);
+            newItem.put("image", image==null?"":image);
+            newItem.put("position", position);
+            newItem.put("duration", duration<=0?1:duration);
+            newItem.put("episode_number", episodeNumber);
+            newItem.put("season_number", seasonNumber);
+            newItem.put("timestamp", System.currentTimeMillis());
+            for(int i=0;i<history.length();i++){
+                try{
+                    JSONObject item = history.getJSONObject(i);
+                    if(item!=null && (item.optInt("show_id")!=showId || item.optInt("episode_id")!=episodeId)){
+                        newHistory.put(item);
+                    }
+                }catch(Exception e){}
+            }
+            newHistory.put(newItem);
+            List<JSONObject> list = new ArrayList<>();
+            for(int i=0;i<newHistory.length();i++) try{ list.add(newHistory.getJSONObject(i)); }catch(Exception e){}
+            Collections.sort(list, (a,b)-> Long.compare(b.optLong("timestamp",0), a.optLong("timestamp",0)));
+            if(list.size()>50) list = new ArrayList<>(list.subList(0,50));
+            JSONArray finalArr = new JSONArray();
+            for(JSONObject o:list) if(o!=null) finalArr.put(o);
+            prefs.edit().putString("watch_history", finalArr.toString()).apply();
+        }catch(Exception e){}
+    }
+    long getSavedPosition(int episodeId){
+        try{
+            JSONArray history = getWatchHistory();
+            for(int i=0;i<history.length();i++){
+                try{
+                    JSONObject item = history.getJSONObject(i);
+                    if(item!=null && item.optInt("episode_id")==episodeId){
+                        return item.optLong("position",0);
+                    }
+                }catch(Exception e){}
+            }
+        }catch(Exception e){}
+        return 0;
+    }
+    List<MediaItem.SubtitleConfiguration> extractSubs(JSONArray subs){
+        List<MediaItem.SubtitleConfiguration> list=new ArrayList<>();
+        if(subs==null) return list;
+        try{
+            for(int i=0;i<subs.length();i++){
+                try{
+                    JSONObject s=subs.getJSONObject(i);
+                    if(s==null) continue;
+                    String vttUrl=s.optString("vtt",""); String srtUrl=s.optString("srt","");
+                    String lang=s.optString("language","ar"); if(lang.isEmpty()) lang="ar";
+                    String label = lang.equals("ar")? "العربية" : lang;
+                    if(!vttUrl.isEmpty()){
+                        list.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(vttUrl))
+           .setMimeType(MimeTypes.TEXT_VTT).setLanguage(lang).setLabel(label)
+           .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build());
+                    }
+                    if(!srtUrl.isEmpty()){
+                        int flag = vttUrl.isEmpty()? C.SELECTION_FLAG_DEFAULT : 0;
+                        list.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(srtUrl))
+           .setMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage(lang).setLabel(label+" SRT").setSelectionFlags(flag).build());
+                    }
+                }catch(Exception e){}
+            }
+        }catch(Exception e){}
+        return list;
+    }
+    MediaItem buildMediaItem(String url, JSONArray subs, boolean subEnabled){
+        try{
+            if(url==null || url.isEmpty()) return MediaItem.fromUri("");
+            MediaItem.Builder b=new MediaItem.Builder().setUri(url);
+            if(subEnabled && subs!=null && subs.length()>0){
+                List<MediaItem.SubtitleConfiguration> list = extractSubs(subs);
+                if(list!=null && list.size()>0) b.setSubtitleConfigurations(list);
+            }
+            return b.build();
+        }catch(Exception e){ try{ return MediaItem.fromUri(url==null?"":url); }catch(Exception ee){ return MediaItem.fromUri(""); } }
+    }
+
+    // =================== HOME + SETTINGS BUTTON ===================
+    void loadHome(){
+        new Thread(()->{
+            try{
+                String json=get(HOME_ENDPOINT);
+                if(json==null || json.isEmpty()) return;
+                JSONObject root=new JSONObject(json);
+                JSONArray sections=root.optJSONArray("sections");
+                if(sections==null) return;
+                List<Section> secs=new ArrayList<>();
+                try{
+                    JSONArray history = getWatchHistory();
+                    if(history.length()>0){
+                        List<JSONObject> followShows = new ArrayList<>();
+                        java.util.HashSet<Integer> seenShows = new java.util.HashSet<>();
+                        for(int i=0;i<history.length();i++){
+                            try{
+                                JSONObject h = history.getJSONObject(i);
+                                if(h==null) continue;
+                                int sid = h.optInt("show_id",0);
+                                if(sid==0 || seenShows.contains(sid)) continue;
+                                seenShows.add(sid);
+                                JSONObject item = new JSONObject();
+                                item.put("id", sid);
+                                item.put("title", h.optString("show_title",""));
+                                item.put("image", h.optString("image",""));
+                                item.put("type", "FOLLOW_SHOW");
+                                followShows.add(item);
+                            }catch(Exception e){}
+                        }
+                        if(followShows.size()>0) secs.add(new Section(-101, "المسلسلات التي تتابعها", "follow", followShows));
+                        List<JSONObject> historyItems = new ArrayList<>();
+                        for(int i=0;i<history.length();i++){
+                            try{
+                                JSONObject h = history.getJSONObject(i);
+                                if(h==null) continue;
+                                JSONObject item = new JSONObject();
+                                item.put("id", h.optInt("show_id"));
+                                item.put("episode_id", h.optInt("episode_id"));
+                                item.put("title", h.optString("show_title")+" - "+h.optString("episode_title"));
+                                item.put("image", h.optString("image"));
+                                item.put("type", "HISTORY");
+                                item.put("progress", h.optLong("position",0));
+                                item.put("duration", h.optLong("duration",1));
+                                item.put("season_number", h.optInt("season_number",1));
+                                item.put("episode_number", h.optInt("episode_number",1));
+                                historyItems.add(item);
+                            }catch(Exception e){}
+                        }
+                        if(historyItems.size()>0) secs.add(new Section(-100, "أكمل المشاهدة", "history", historyItems));
+                    }
+                }catch(Exception e){}
+                for(int i=0;i<sections.length();i++){
+                    try{
+                        JSONObject sec=sections.getJSONObject(i);
+                        if(sec==null) continue;
+                        if(sec.optString("section_type").equals("ad")) continue;
+                        String title=sec.optString("title","").trim(); if(title.isEmpty()) continue;
+                        JSONArray data=sec.optJSONArray("data"); if(data==null || data.length()==0) continue;
+                        List<JSONObject> items=new ArrayList<>();
+                        for(int j=0;j<data.length();j++) try{ items.add(data.getJSONObject(j)); }catch(Exception e){}
+                        if(items.size()>0) secs.add(new Section(sec.optInt("id"), title, sec.optString("section_type"), items));
+                    }catch(Exception e){}
+                }
+                secs.add(new Section(-200, "الإعدادات", "settings", new ArrayList<>()));
+                safeRun(()->{ try{ if(rvHome!=null && isAlive()) rvHome.setAdapter(new SectionAdapter(secs)); }catch(Exception e){} });
+            }catch(Exception e){ safeRun(()->{ try{ Toast.makeText(this,"تعذر تحميل الصفحة الرئيسية: "+e.getMessage(),Toast.LENGTH_LONG).show(); }catch(Exception ee){} }); }
+        }).start();
+    }
+
+    // =================== SETTINGS DIALOG مع اصلاح الكراش ===================
+    void openSettingsDialog(){
+        try{
+            if(!isAlive()) return;
+            Dialog d=new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            try{ if(d.getWindow()!=null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            LinearLayout root=new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(28),dp(24),dp(28),dp(24));
+            root.setBackgroundColor(Color.parseColor("#090B10"));
+            root.setGravity(Gravity.CENTER);
+            ScrollView sv=new ScrollView(this);
+            LinearLayout inner=new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            inner.setGravity(Gravity.CENTER);
+            inner.setPadding(dp(18),dp(18),dp(18),dp(18));
+
+            TextView title=new TextView(this);
+            title.setText("الإعدادات");
+            setVectorIcon(title,"settings",true,Color.WHITE);
+            title.setTextColor(Color.WHITE);
+            title.setTextSize(26);
+            title.setGravity(Gravity.CENTER);
+            title.setPadding(0,0,0,dp(24));
+            title.setTypeface(null, android.graphics.Typeface.BOLD);
+
+            LinearLayout cardUpdate=new LinearLayout(this);
+            cardUpdate.setOrientation(LinearLayout.VERTICAL);
+            cardUpdate.setPadding(dp(24),dp(24),dp(24),dp(24));
+            GradientDrawable bgCard=new GradientDrawable();
+            bgCard.setColor(Color.parseColor("#1E1E1E"));
+            bgCard.setCornerRadius(20);
+            bgCard.setStroke(1, Color.parseColor("#333333"));
+            cardUpdate.setBackground(bgCard);
+            LinearLayout.LayoutParams cardLp=new LinearLayout.LayoutParams(-1,-2);
+            cardLp.setMargins(0,0,0,dp(16));
+            cardUpdate.setLayoutParams(cardLp);
+
+            TextView tvCurrent=new TextView(this);
+            int savedVer = prefs.getInt("last_number",-1);
+            tvCurrent.setText(savedVer==-1? "الإصدار المحفوظ: لا يوجد" : "الإصدار المحفوظ: "+savedVer+".apk");
+            tvCurrent.setTextColor(Color.parseColor("#AAAAAA"));
+            tvCurrent.setGravity(Gravity.CENTER);
+
+            TextView tvStatus=new TextView(this);
+            tvStatus.setText("اضغط فحص التحديث");
+            tvStatus.setTextSize(16);
+            tvStatus.setTextColor(Color.WHITE);
+            tvStatus.setGravity(Gravity.CENTER);
+            tvStatus.setPadding(0,20,0,20);
+
+            Button btnCheck=new Button(this);
+            btnCheck.setText("البحث عن تحديثات");
+            btnCheck.setTextColor(Color.WHITE);
+            applyFocus(btnCheck);
+            setVectorIcon(btnCheck,"search",true,Color.WHITE);
+
+            Button btnDownload=new Button(this);
+            btnDownload.setText("تحميل للتحميلات");
+            btnDownload.setVisibility(View.GONE);
+            btnDownload.setTextColor(Color.WHITE);
+            GradientDrawable dlBg=new GradientDrawable();
+            dlBg.setColor(Color.parseColor("#2196F3"));
+            dlBg.setCornerRadius(12);
+            btnDownload.setBackground(dlBg);
+            btnDownload.setFocusable(true);
+            btnDownload.setFocusableInTouchMode(true);
+            applyListFocus(btnDownload);
+            setVectorIcon(btnDownload,"download",true,Color.WHITE);
+
+            Button btnInstall=new Button(this);
+            btnInstall.setText("تثبيت الآن");
+            btnInstall.setVisibility(View.GONE);
+            btnInstall.setTextColor(Color.WHITE);
+            GradientDrawable instBg=new GradientDrawable();
+            instBg.setColor(Color.parseColor("#E50914"));
+            instBg.setCornerRadius(12);
+            btnInstall.setBackground(instBg);
+            btnInstall.setFocusable(true);
+            btnInstall.setFocusableInTouchMode(true);
+            applyListFocus(btnInstall);
+            setVectorIcon(btnInstall,"download",true,Color.WHITE);
+
+            cardUpdate.addView(tvCurrent);
+            cardUpdate.addView(tvStatus);
+            cardUpdate.addView(btnCheck);
+            cardUpdate.addView(btnDownload);
+            cardUpdate.addView(btnInstall);
+
+            LinearLayout cardKeys=new LinearLayout(this);
+            cardKeys.setOrientation(LinearLayout.VERTICAL);
+            cardKeys.setPadding(dp(24),dp(24),dp(24),dp(24));
+            cardKeys.setBackground(bgCard);
+            LinearLayout.LayoutParams cardKeysLp=new LinearLayout.LayoutParams(-1,-2);
+            cardKeysLp.setMargins(0,0,0,dp(16));
+            cardKeys.setLayoutParams(cardKeysLp);
+
+            TextView tvKeysTitle=new TextView(this);
+            tvKeysTitle.setText("تعيين أزرار الريموت");
+            tvKeysTitle.setTextColor(Color.WHITE);
+            tvKeysTitle.setTextSize(18);
+            tvKeysTitle.setGravity(Gravity.CENTER);
+            tvKeysTitle.setPadding(0,0,0,20);
+            tvKeysTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+            setVectorIcon(tvKeysTitle,"remote",true,Color.WHITE);
+
+            TextView tvKeysDesc=new TextView(this);
+            tvKeysDesc.setText("اضغط على الوظيفة ثم اضغط الزر بالريموت (احمر، اخضر، رقم...)");
+            tvKeysDesc.setTextColor(Color.parseColor("#888888"));
+            tvKeysDesc.setGravity(Gravity.CENTER);
+            tvKeysDesc.setPadding(0,0,0,20);
+            tvKeysDesc.setTextSize(12);
+
+            Button btnOpenKeyMapper=new Button(this);
+            btnOpenKeyMapper.setText("فتح قائمة تعيين الأزرار");
+            btnOpenKeyMapper.setTextColor(Color.WHITE);
+            applyFocus(btnOpenKeyMapper);
+            setVectorIcon(btnOpenKeyMapper,"remote",true,Color.WHITE);
+            btnOpenKeyMapper.setOnClickListener(v-> openKeyMapperDialog());
+
+            cardKeys.addView(tvKeysTitle);
+            cardKeys.addView(tvKeysDesc);
+            cardKeys.addView(btnOpenKeyMapper);
+
+            Button btnClose=new Button(this);
+            btnClose.setText("رجوع");
+            applyFocus(btnClose);
+            btnClose.setOnClickListener(v->{ try{ d.dismiss(); }catch(Exception e){} });
+
+            inner.addView(title);
+            inner.addView(cardUpdate);
+            inner.addView(cardKeys);
+            inner.addView(btnClose);
+            sv.addView(inner);
+            root.addView(sv);
+            d.setContentView(root);
+            d.show();
+            btnCheck.requestFocus();
+
+            btnCheck.setOnClickListener(v->{
+                tvStatus.setText("جاري الفحص...");
+                btnDownload.setVisibility(View.GONE);
+                btnInstall.setVisibility(View.GONE);
+                apkDownloadUrl=""; apkFileName="";
+                new Thread(()->{
+                    try{
+                        HttpURLConnection c = (HttpURLConnection) new URL(API_URL).openConnection();
+                        c.setRequestProperty("User-Agent","CinemaBox-UpdateChecker");
+                        c.setRequestProperty("Accept","application/vnd.github+json");
+                        c.setConnectTimeout(10000);
+                        c.setReadTimeout(10000);
+                        int responseCode=c.getResponseCode();
+                        if (responseCode==404){ c.disconnect(); safeRun(()->tvStatus.setText("مجلد التحديثات غير موجود")); return; }
+                        if(responseCode<200 || responseCode>=300) throw new Exception("GitHub HTTP "+responseCode);
+                        BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                        StringBuilder sb=new StringBuilder(); String l;
+                        while ((l=br.readLine())!=null) sb.append(l);
+                        br.close();
+                        c.disconnect();
+                        JSONArray files=new JSONArray(sb.toString());
+                        String ff=null, fu=null; int fn=-1;
+                        for(int i=0;i<files.length();i++){
+                            JSONObject item=files.optJSONObject(i);
+                            if(item==null || !"file".equals(item.optString("type",""))) continue;
+                            String name=item.optString("name","");
+                            if(!name.matches("[0-9]+\\.apk")) continue;
+                            int num;
+                            try{ num=Integer.parseInt(name.substring(0,name.length()-4)); }catch(Exception ignored){ continue; }
+                            String candidate=item.optString("download_url","");
+                            Uri candidateUri=Uri.parse(candidate);
+                            String host=candidateUri.getHost();
+                            boolean trustedUrl="https".equalsIgnoreCase(candidateUri.getScheme())
+                                    && "raw.githubusercontent.com".equalsIgnoreCase(host);
+                            if(!trustedUrl) continue;
+                            if(num>fn){ ff=name; fu=candidate; fn=num; }
+                        }
+                        if (ff==null){ safeRun(()->tvStatus.setText("ما لقيت اي apk")); return; }
+                        int last=prefs.getInt("last_number",-1);
+                        apkDownloadUrl=fu; apkFileName=ff;
+                        final String finalFf=ff; final int finalFn=fn; final int finalLast=last;
+                        safeRun(()->{
+                            if(finalLast==-1){
+                                prefs.edit().putInt("last_number",finalFn).apply();
+                                tvStatus.setText("انت بأحدث اصدار: "+finalFf);
+                                tvCurrent.setText("الإصدار المحفوظ: "+finalFn+".apk");
+                            } else if(finalLast!=finalFn){
+                                tvStatus.setText("يوجد تحديث! من "+finalLast+".apk الى "+finalFn+".apk");
+                                btnDownload.setVisibility(View.VISIBLE);
+                                btnDownload.setText("تحميل "+finalFf+" للتحميلات");
+                                if(getCompletedDownloadUri(finalFf)!=null) btnInstall.setVisibility(View.VISIBLE);
+                            } else {
+                                tvStatus.setText("انت بأحدث اصدار: "+finalFf);
+                            }
+                        });
+                    }catch(Exception e){ safeRun(()->tvStatus.setText("خطأ: "+e.getMessage())); }
+                }).start();
+            });
+
+            btnDownload.setOnClickListener(v->{
+                try{
+                    if(apkDownloadUrl==null || apkDownloadUrl.isEmpty() || apkFileName==null || apkFileName.isEmpty()){
+                        Toast.makeText(this,"افحص التحديث اولاً",Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if(isDownloading){
+                        Toast.makeText(this,"التحميل جاري بالفعل...",Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    // صلاحية فقط للاندرويد 6 الى 9
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q){
+                        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){
+                            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},1001);
+                            Toast.makeText(this,"امنح الاذن واعد المحاولة",Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                    }
+                    startDownloadInternal();
+                    tvStatus.setText("بدأ التحميل...\n"+apkFileName+"\nانتظر الاشعار يخلص وبعدين دوس تثبيت");
+                    btnDownload.setVisibility(View.GONE);
+                    btnInstall.setVisibility(View.GONE);
+                    isDownloading = true;
+                    Toast.makeText(this, "جاري التحميل في التحميلات", Toast.LENGTH_SHORT).show();
+                    // مراقبة حالة التحميل
+                    new Thread(()->{
+                        try{
+                            boolean finished=false;
+                            int tries=0;
+                            while(!finished && tries<120){
+                                Thread.sleep(2000);
+                                tries++;
+                                try{
+                                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                                    DownloadManager.Query q = new DownloadManager.Query();
+                                    q.setFilterById(downloadId);
+                                    Cursor cur = dm.query(q);
+                                    if(cur!=null){
+                                        if(cur.moveToFirst()){
+                                            int status = cur.getInt(cur.getColumnIndex(DownloadManager.COLUMN_STATUS));
+                                            if(status==DownloadManager.STATUS_SUCCESSFUL){
+                                                finished=true;
+                                                safeRun(()->{
+                                                    tvStatus.setText("اكتمل التحميل: "+apkFileName);
+                                                    btnInstall.setVisibility(View.VISIBLE);
+                                                    btnInstall.requestFocus();
+                                                    isDownloading=false;
+                                                });
+                                            }else if(status==DownloadManager.STATUS_FAILED){
+                                                safeRun(()->{
+                                                    tvStatus.setText("فشل التحميل");
+                                                    btnDownload.setVisibility(View.VISIBLE);
+                                                    isDownloading=false;
+                                                });
+                                                finished=true;
+                                            }
+                                        }
+                                        cur.close();
+                                    }
+                                }catch(Exception e){}
+                            }
+                            if(!finished){
+                                safeRun(()->{ isDownloading=false; });
+                            }
+                        }catch(Exception e){ safeRun(()-> isDownloading=false); }
+                    }).start();
+                }catch(Exception e){
+                    isDownloading=false;
+                    tvStatus.setText("فشل: "+e.getMessage());
+                    Toast.makeText(this,"فشل التحميل: "+e.getMessage(),Toast.LENGTH_LONG).show();
+                }
+            });
+
+            btnInstall.setOnClickListener(v->{
+                try{
+                    if(apkFileName==null || apkFileName.isEmpty()){
+                        Toast.makeText(this,"لا يوجد ملف للتثبيت",Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O){
+                        if (!getPackageManager().canRequestPackageInstalls()){
+                            Intent i=new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                            i.setData(Uri.parse("package:"+getPackageName()));
+                            startActivity(i);
+                            Toast.makeText(this,"فعل السماح وارجع",Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+                    Uri apkUri = getCompletedDownloadUri(apkFileName);
+                    if(apkUri==null){
+                        Toast.makeText(this,"اكتمل التنزيل من داخل التطبيق أولاً، ثم حاول التثبيت.",Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(intent);
+                    try{
+                        int num = Integer.parseInt(apkFileName.replace(".apk",""));
+                        prefs.edit().putInt("last_number", num).apply();
+                    }catch(Exception e){}
+                }catch(Exception e){
+                    try{
+                        File dir = getDownloadDir();
+                        String path = (dir!=null? dir.getAbsolutePath() : "Download")+"/"+apkFileName;
+                        Toast.makeText(this,"افتحه يدوياً من "+path+" بـ MB Loader - "+e.getMessage(),Toast.LENGTH_LONG).show();
+                    }catch(Exception ee){
+                        Toast.makeText(MainActivity.this,"خطأ تثبيت: "+e.getMessage(),Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+
+        }catch(Exception e){ try{ Toast.makeText(this,"settings: "+e.getMessage(),Toast.LENGTH_SHORT).show(); }catch(Exception ee){} }
+    }
+
+    File getDownloadDir(){
+        try{
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if(dir!=null && !dir.exists()) dir.mkdirs();
+            return dir;
+        }catch(Exception e){
+            try{
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if(dir!=null && !dir.exists()) dir.mkdirs();
+                return dir;
+            }catch(Exception ee){ return null; }
+        }
+    }
+
+    private Uri getCompletedDownloadUri(String expectedFileName){
+        try{
+            if(downloadId<=0 || prefs==null || expectedFileName==null) return null;
+            String savedName=prefs.getString("download_name","");
+            if(!expectedFileName.equals(savedName)) return null;
+            DownloadManager manager=(DownloadManager)getSystemService(Context.DOWNLOAD_SERVICE);
+            return manager==null?null:manager.getUriForDownloadedFile(downloadId);
+        }catch(Exception e){ return null; }
+    }
+
+    void startDownloadInternal(){
+        try{
+            File dir = getDownloadDir();
+            if(dir==null) throw new Exception("لا يمكن الوصول لمجلد التحميل");
+            if (!dir.exists()) dir.mkdirs();
+            File old = new File(dir, apkFileName);
+            if (old.exists()) old.delete();
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(apkDownloadUrl));
+            req.setTitle(apkFileName);
+            req.setDescription("يحمل في التحميلات");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, apkFileName);
+            req.setMimeType("application/vnd.android.package-archive");
+            req.addRequestHeader("User-Agent","Mozilla/5.0");
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            downloadId = dm.enqueue(req);
+            if(prefs!=null) prefs.edit().putLong("download_id",downloadId).putString("download_name",apkFileName).apply();
+        }catch(Exception e){
+            throw new RuntimeException(e);
+        }
+    }
+
+    void openKeyMapperDialog(){
+        try{
+            Dialog d=new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            LinearLayout root=new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(30,30,30,30);
+            root.setBackgroundColor(Color.parseColor("#0F0F0F"));
+            ScrollView sv=new ScrollView(this);
+            LinearLayout inner=new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+
+            TextView title=new TextView(this);
+            title.setText("تعيين أزرار المشغل");
+            title.setTextColor(Color.WHITE);
+            title.setTextSize(20);
+            title.setGravity(Gravity.CENTER);
+            title.setPadding(0,0,0,20);
+            inner.addView(title);
+
+            String[] actions = {"seek_forward_10","seek_back_10","seek_forward_30","seek_back_30","play_pause","toggle_sub","quality","sub_plus","sub_minus"};
+            String[] actionNames = {"تقديم 10 ثواني","إرجاع 10 ثواني","تقديم 30 ثانية","إرجاع 30 ثانية","تشغيل/إيقاف","تفعيل/إطفاء الترجمة","قائمة الجودة","تكبير الترجمة A+","تصغير الترجمة A-"};
+
+            for(int i=0;i<actions.length;i++){
+                final int idx=i;
+                final String act=actions[i];
+                LinearLayout row=new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0,10,0,10);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                GradientDrawable bg=new GradientDrawable();
+                bg.setColor(Color.parseColor("#1A1A1A"));
+                bg.setCornerRadius(12);
+                row.setBackground(bg);
+
+                TextView tvName=new TextView(this);
+                tvName.setText(actionNames[i]);
+                tvName.setTextColor(Color.WHITE);
+                tvName.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+                tvName.setPadding(20,0,0,0);
+
+                TextView tvKey=new TextView(this);
+                int savedKey=prefs.getInt("key_"+act,-1);
+                tvKey.setText(savedKey==-1? "لا يوجد" : keyName(savedKey));
+                tvKey.setTextColor(Color.parseColor("#E50914"));
+                tvKey.setPadding(20,0,20,0);
+
+                Button btnSet=new Button(this);
+                btnSet.setText("تعيين");
+                applyListFocus(btnSet);
+                btnSet.setOnClickListener(v->{
+                    Dialog wait=new Dialog(this);
+                    LinearLayout wRoot=new LinearLayout(this);
+                    wRoot.setOrientation(LinearLayout.VERTICAL);
+                    wRoot.setPadding(50,50,50,50);
+                    wRoot.setBackgroundColor(Color.parseColor("#222222"));
+                    wRoot.setGravity(Gravity.CENTER);
+                    TextView wTv=new TextView(this);
+                    wTv.setText("اضغط الزر في الريموت لـ:\n"+actionNames[idx]+"\n(ممنوع OK والاسهم)");
+                    wTv.setTextColor(Color.WHITE);
+                    wTv.setGravity(Gravity.CENTER);
+                    wTv.setTextSize(16);
+                    wRoot.addView(wTv);
+                    wait.setContentView(wRoot);
+                    wait.show();
+                    wait.setOnKeyListener((dialog,keyCode,event)->{
+                        if(event.getAction()==KeyEvent.ACTION_DOWN){
+                            if(isKeyBlocked(keyCode)){
+                                Toast.makeText(this,"هذا الزر ممنوع (OK/اسهم)",Toast.LENGTH_SHORT).show();
+                                return true;
+                            }
+                            prefs.edit().putInt("key_"+act,keyCode).apply();
+                            tvKey.setText(keyName(keyCode));
+                            wait.dismiss();
+                            Toast.makeText(this,"تم تعيين "+keyName(keyCode)+" لـ "+actionNames[idx],Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        return false;
+                    });
+                });
+
+                Button btnClear=new Button(this);
+                btnClear.setText("حذف");
+                applyListFocus(btnClear);
+                btnClear.setOnClickListener(v->{
+                    prefs.edit().remove("key_"+act).apply();
+                    tvKey.setText("لا يوجد");
+                });
+
+                row.addView(tvName);
+                row.addView(tvKey);
+                row.addView(btnSet);
+                row.addView(btnClear);
+                inner.addView(row);
+            }
+
+            Button btnBack=new Button(this);
+            btnBack.setText("رجوع");
+            applyFocus(btnBack);
+            btnBack.setOnClickListener(v->d.dismiss());
+            inner.addView(btnBack);
+
+            sv.addView(inner);
+            root.addView(sv);
+            d.setContentView(root);
+            d.show();
+        }catch(Exception e){}
+    }
+
+    // Genre listing: GET /shows/genres/{id}/shows/more, keeping its page and items isolated.
+    void openGenre(int id, String title){
+        try{
+            currentMode = ListMode.GENRE;
+            currentGenreId=id; currentGenrePage=1; currentGenreList.clear(); currentSearchList.clear(); currentSectionFullList.clear();
+            if(tvSearchTitle!=null) tvSearchTitle.setText(title==null?"":title);
+            if(searchLayer!=null) searchLayer.setVisibility(View.VISIBLE);
+            showListMessage("جاري تحميل القسم...");
+            if(pageBarLayout!=null) pageBarLayout.setVisibility(View.VISIBLE);
+            if(tvPageInfo!=null) tvPageInfo.setText("صفحة 1");
+            if(rvSearch!=null) try{ rvSearch.setAdapter(null); }catch(Exception e){}
+            loadGenrePage(id, 1, false);
+        }catch(Exception e){}
+    }
+    void loadGenrePage(int id, int page, boolean append){
+        try{
+            if(!append){ currentGenreList.clear(); if(rvSearch!=null) try{ rvSearch.setAdapter(null); }catch(Exception e){} }
+            isLoadingMore=true;
+            new Thread(()->{
+                try{
+                    String json=get(GENRE_ENDPOINT+id+"/shows/more?page_number="+page+"&page_size=25");
+                    if(json==null) throw new Exception("empty");
+                    JSONObject root=new JSONObject(json);
+                    JSONArray arr=root.optJSONArray("data");
+                    if(arr==null) arr=root.optJSONArray("shows");
+                    if(arr==null) arr=root.optJSONArray("results");
+                    if(arr==null || arr.length()==0){
+                        JSONArray secs=root.optJSONArray("sections");
+                        if(secs!=null){
+                            JSONArray merged=new JSONArray();
+                            for(int i=0;i<secs.length();i++){
+                                try{ JSONObject s=secs.getJSONObject(i); if(s==null) continue; JSONArray d=s.optJSONArray("data"); if(d!=null) for(int j=0;j<d.length();j++) try{ merged.put(d.getJSONObject(j)); }catch(Exception e){} }catch(Exception e){}
+                            }
+                            arr=merged;
+                        }
+                    }
+                    List<JSONObject> newList=new ArrayList<>();
+                    if(arr!=null) for(int i=0;i<arr.length();i++){ try{ JSONObject o=arr.getJSONObject(i); if(o!=null) newList.add(o); }catch(Exception e){} }
+                    final List<JSONObject> finalList = new ArrayList<>(newList);
+                    safeRun(()->{
+                        try{
+                            if(!append) currentGenreList.clear();
+                            currentGenreList=new ArrayList<>(finalList);
+                            currentMode = ListMode.GENRE;
+                            if(rvSearch!=null){
+                                rvSearch.setAdapter(new MovieAdapter(currentGenreList,false));
+                                rvSearch.post(()->{
+                                    try{
+                                        if(etSearch!=null) etSearch.clearFocus();
+                                        rvSearch.requestFocus();
+                                        if(rvSearch.getChildCount()>0) rvSearch.getChildAt(0).requestFocus();
+                                    }catch(Exception e){}
+                                });
+                            }
+                            if(tvPageInfo!=null) tvPageInfo.setText("صفحة "+page+" ("+finalList.size()+")");
+                            showListMessage(finalList.isEmpty()?"ماكو عناصر بهذا القسم":"");
+                            isLoadingMore=false;
+                        }catch(Exception e){ isLoadingMore=false; }
+                    });
+                }catch(Exception e){ safeRun(()->{ isLoadingMore=false; showListMessage("تعذر تحميل القسم. تحقق من الاتصال وحاول مرة ثانية."); }); }
+            }).start();
+        }catch(Exception e){ isLoadingMore=false; }
+    }
+    // Opens only the selected home section; each section retains its own source data.
+    void openSectionFull(Section sec){
+        try{
+            if(sec==null || sec.data==null) return;
+            currentMode = ListMode.SECTION;
+            currentGenreId=-1;
+            currentGenreList.clear();
+            currentSearchList.clear();
+            currentSectionFullList=new ArrayList<>(sec.data);
+            currentSectionPage=1;
+            if(tvSearchTitle!=null) tvSearchTitle.setText((sec.title==null?"":sec.title)+" - عرض الكل");
+            if(searchLayer!=null) searchLayer.setVisibility(View.VISIBLE);
+            if(pageBarLayout!=null) pageBarLayout.setVisibility(View.VISIBLE);
+            showListMessage("");
+            showSectionPage(1);
+        }catch(Exception e){}
+    }
+    void showSectionPage(int page){
+        try{
+            if(currentSectionFullList==null || currentSectionFullList.size()==0) return;
+            int pageSize = 21; // 7x3 لتوافق Grid 3
+            int totalPages = (int)Math.ceil(currentSectionFullList.size()/(float)pageSize);
+            if(page<1) page=1;
+            if(page>totalPages) page=totalPages;
+            currentSectionPage=page;
+            currentMode = ListMode.SECTION;
+            int start = (page-1)*pageSize;
+            int end = Math.min(start+pageSize, currentSectionFullList.size());
+            List<JSONObject> paged = new ArrayList<>(currentSectionFullList.subList(start, end));
+            currentSectionPagedList = new ArrayList<>(paged);
+            showListMessage("");
+            if(rvSearch!=null){
+                rvSearch.setAdapter(new MovieAdapter(currentSectionPagedList,false));
+                rvSearch.post(()->{ try{ rvSearch.requestFocus(); if(rvSearch.getChildCount()>0) rvSearch.getChildAt(0).requestFocus(); }catch(Exception e){} });
+            }
+            if(tvPageInfo!=null) tvPageInfo.setText("صفحة "+page+" من "+totalPages+" ("+paged.size()+")");
+        }catch(Exception e){}
+    }
+    void doSearch(){
+        try{
+            if(etSearch==null) return;
+            String q=etSearch.getText().toString().trim(); if(q.isEmpty()) return;
+            currentMode = ListMode.SEARCH;
+            currentGenreId=-1;
+            currentGenreList.clear();
+            currentSectionFullList.clear();
+            if(pageBarLayout!=null) pageBarLayout.setVisibility(View.GONE);
+            if(tvSearchTitle!=null) tvSearchTitle.setText("نتائج: "+q);
+            showListMessage("جاري البحث...");
+            new Thread(()->{
+                try{
+                    String json=get(SEARCH_ENDPOINT+"?q="+URLEncoder.encode(q,"UTF-8"));
+                    if(json==null) throw new Exception("empty response");
+                    JSONObject root=new JSONObject(json);
+                    JSONArray arr=root.optJSONArray("data"); if(arr==null) arr=root.optJSONArray("results");
+                    List<JSONObject> list=new ArrayList<>();
+                    if(arr!=null){
+                        int limit = Math.min(arr.length(), 30);
+                        for(int i=0;i<limit;i++){ try{ JSONObject o=arr.getJSONObject(i); if(o!=null) list.add(o); }catch(Exception e){} }
+                    }
+                    final List<JSONObject> fl = new ArrayList<>(list);
+                    currentSearchList = new ArrayList<>(fl);
+                    safeRun(()->{
+                        try{
+                            if(rvSearch!=null){
+                                rvSearch.setAdapter(new MovieAdapter(fl,false));
+                                showListMessage(fl.isEmpty()?"ما لقينا نتائج لهذا البحث":"");
+                                rvSearch.postDelayed(()->{
+                                    try{
+                                        if(etSearch!=null) etSearch.clearFocus();
+                                        rvSearch.requestFocus();
+                                        if(rvSearch.getChildCount()>0) rvSearch.getChildAt(0).requestFocus();
+                                    }catch(Exception e){}
+                                },250);
+                            }
+                        }catch(Exception e){}
+                    });
+                }catch(Exception e){ showListMessage("تعذر البحث. تحقق من الاتصال وحاول مرة ثانية."); }
+            }).start();
+        }catch(Exception e){}
+    }
+    class Section{int id; String title,type; List<JSONObject> data; Section(int i,String t,String ty,List<JSONObject> d){id=i; title=t==null?"":t; type=ty==null?"":ty; data=d==null?new ArrayList<>():new ArrayList<>(d);}}
+    class SectionAdapter extends RecyclerView.Adapter<SectionAdapter.H>{
+        List<Section> secs; SectionAdapter(List<Section> s){secs=s==null?new ArrayList<>():new ArrayList<>(s);}
+        public H onCreateViewHolder(ViewGroup p,int t){
+            try{
+                LinearLayout root=new LinearLayout(MainActivity.this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(0,dp(15),0,dp(13));
+                LinearLayout header=new LinearLayout(MainActivity.this); header.setOrientation(LinearLayout.HORIZONTAL); header.setPadding(dp(8),0,dp(8),dp(9)); header.setGravity(Gravity.CENTER_VERTICAL);
+                TextView tv=new TextView(MainActivity.this); tv.setTextColor(Color.parseColor("#F4F5F7")); tv.setTextSize(19); tv.setTypeface(null, android.graphics.Typeface.BOLD); tv.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+                TextView tvMore=new TextView(MainActivity.this); tvMore.setText("عرض الكل"); tvMore.setTextColor(Color.parseColor("#F01424")); tvMore.setFocusable(true); tvMore.setFocusableInTouchMode(true); tvMore.setPadding(dp(14),dp(8),dp(14),dp(8)); applyFocus(tvMore); setVectorIcon(tvMore,"chevron",false,Color.parseColor("#F01424"));
+                header.addView(tv); header.addView(tvMore);
+                RecyclerView rv=new RecyclerView(MainActivity.this);
+                rv.setLayoutManager(new LinearLayoutManager(MainActivity.this,LinearLayoutManager.HORIZONTAL,false));
+                if(Build.VERSION.SDK_INT>=17) rv.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                rv.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(300)));
+                rv.setHasFixedSize(true);
+                rv.setNestedScrollingEnabled(false);
+                rv.setFocusable(false);
+                rv.setClipToPadding(false);
+                rv.setPadding(dp(4),dp(4),dp(8),dp(8));
+                rv.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                root.addView(header); root.addView(rv); return new H(root,tv,tvMore,rv);
+            }catch(Exception e){
+                LinearLayout root=new LinearLayout(MainActivity.this); TextView tv=new TextView(MainActivity.this); TextView tvMore=new TextView(MainActivity.this); RecyclerView rv=new RecyclerView(MainActivity.this); return new H(root,tv,tvMore,rv);
+            }
+        }
+        public void onBindViewHolder(H h,int p){
+            try{
+                if(secs==null || p<0 || p>=secs.size() || h==null) return;
+                Section sec=secs.get(p); if(sec==null) return;
+                if(sec.id==-200){
+                    if(h.title!=null){ h.title.setText("الإعدادات"); setVectorIcon(h.title,"settings",true,Color.WHITE); }
+                    if(h.more!=null) h.more.setVisibility(View.GONE);
+                    if(h.rv!=null){
+                        h.rv.setLayoutManager(new LinearLayoutManager(MainActivity.this));
+                        List<JSONObject> setList=new ArrayList<>();
+                        JSONObject o=new JSONObject();
+                        o.put("id",-200);
+                        o.put("title","الإعدادات — التحديث وأزرار الريموت");
+                        o.put("type","SETTINGS");
+                        o.put("image","");
+                        setList.add(o);
+                        h.rv.setAdapter(new MovieAdapter(setList,false){
+                            @Override public M onCreateViewHolder(ViewGroup parent,int viewType){
+                                LinearLayout l=new LinearLayout(MainActivity.this);
+                                l.setOrientation(LinearLayout.HORIZONTAL);
+                                l.setPadding(30,30,30,30);
+                                l.setGravity(Gravity.CENTER_VERTICAL);
+                                l.setFocusable(true);
+                                l.setFocusableInTouchMode(true);
+                                GradientDrawable d=new GradientDrawable();
+                                d.setColor(Color.parseColor("#1E1E1E"));
+                                d.setCornerRadius(18);
+                                d.setStroke(2, Color.parseColor("#333333"));
+                                l.setBackground(d);
+                                TextView tv=new TextView(MainActivity.this);
+                                tv.setTextColor(Color.WHITE);
+                                tv.setTextSize(16);
+                                l.addView(tv);
+                                return new M(l,new ImageView(MainActivity.this),tv,new ProgressBar(MainActivity.this));
+                            }
+                        });
+                    }
+                    return;
+                }
+                if(h.title!=null) h.title.setText(sec.title);
+                if(h.more!=null){
+                    h.more.setVisibility(View.VISIBLE);
+                    h.more.setOnClickListener(v->{ try{ openSectionFull(sec); }catch(Exception e){} });
+                }
+                List<JSONObject> limited = sec.data.size()>7? new ArrayList<>(sec.data.subList(0,7)) : new ArrayList<>(sec.data);
+                if(h.rv!=null) h.rv.setAdapter(new MovieAdapter(limited, sec.type.equals("genres")));
+            }catch(Exception e){}
+        }
+        public int getItemCount(){try{ return secs==null?0:secs.size(); }catch(Exception e){ return 0; }}
+        class H extends RecyclerView.ViewHolder{TextView title,more; RecyclerView rv; H(View v,TextView t,TextView m,RecyclerView r){super(v); title=t; more=m; rv=r;}}
+    }
+    class MovieAdapter extends RecyclerView.Adapter<MovieAdapter.M>{
+        List<JSONObject> data; boolean isGenre;
+        MovieAdapter(List<JSONObject> d, boolean g){data=d==null?new ArrayList<>():new ArrayList<>(d); isGenre=g;}
+        MovieAdapter(List<JSONObject> d){data=d==null?new ArrayList<>():new ArrayList<>(d); isGenre=false;}
+        public M onCreateViewHolder(ViewGroup p,int t){
+            try{
+                LinearLayout l=new LinearLayout(MainActivity.this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(7),dp(7),dp(7),dp(7)); l.setFocusable(true); l.setFocusableInTouchMode(true); l.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                ImageView iv=new ImageView(MainActivity.this); iv.setLayoutParams(new LinearLayout.LayoutParams(isGenre?dp(166):dp(174), isGenre?dp(166):dp(244))); iv.setScaleType(ImageView.ScaleType.CENTER_CROP); iv.setFocusable(false);
+                GradientDrawable imageBg=new GradientDrawable(); imageBg.setColor(Color.parseColor("#171C25")); imageBg.setCornerRadius(dp(13)); iv.setBackground(imageBg); if(Build.VERSION.SDK_INT>=21) iv.setClipToOutline(true);
+                TextView tv=new TextView(MainActivity.this); tv.setTextColor(Color.parseColor("#F1F3F6")); tv.setMaxLines(2); tv.setTextSize(13); tv.setPadding(0,dp(8),0,0); tv.setGravity(Gravity.CENTER); tv.setTypeface(null,android.graphics.Typeface.BOLD); tv.setFocusable(false);
+                ProgressBar progress = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+                progress.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(4))); progress.setMax(100); if(Build.VERSION.SDK_INT>=21) progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#F01424"))); progress.setFocusable(false);
+                l.addView(iv); l.addView(progress); l.addView(tv);
+                applyMovieFocus(l);
+                return new M(l,iv,tv,progress);
+            }catch(Exception e){
+                LinearLayout l=new LinearLayout(MainActivity.this); return new M(l,new ImageView(MainActivity.this),new TextView(MainActivity.this), new ProgressBar(MainActivity.this));
+            }
+        }
+        public void onBindViewHolder(M h,int p){
+            try{
+                if(data==null || h==null || p<0 || p>=data.size()) return;
+                JSONObject o=data.get(p); if(o==null) return;
+                final String title = o.optString("title","بدون");
+                final int id = o.optInt("id");
+                final String type = o.optString("type","");
+                final String card = o.optString("card_type","");
+                String img=getImage(o);
+                if(h.tv!=null) h.tv.setText(title.isEmpty()?"بدون عنوان":title);
+                if("SETTINGS".equals(type)) setVectorIcon(h.tv,"settings",true,Color.WHITE);
+                if(!img.isEmpty() && h.iv!=null && isAlive()){ try{ Glide.with(MainActivity.this).load(img).centerCrop().transform(new RoundedCorners(dp(13))).into(h.iv); }catch(Exception e){} }
+                if(o.has("progress") && h.progress!=null){
+                    try{
+                        long prog = o.optLong("progress",0);
+                        long dur = o.optLong("duration",1); if(dur<=0) dur=1;
+                        int percent = (int)((prog*100)/dur);
+                        if(percent<0) percent=0; if(percent>100) percent=100;
+                        h.progress.setVisibility(View.VISIBLE);
+                        h.progress.setProgress(percent);
+                    }catch(Exception e){ if(h.progress!=null) h.progress.setVisibility(View.GONE); }
+                }else{
+                    if(h.progress!=null) h.progress.setVisibility(View.GONE);
+                }
+                try{
+                    final int pos = p;
+                    boolean isSearchGrid = rvSearch!=null && rvSearch.getAdapter()==MovieAdapter.this;
+                    h.itemView.setOnKeyListener(isSearchGrid ? (v,keyCode,event)->{
+                        try{
+                            if(event.getAction()==KeyEvent.ACTION_DOWN){
+                                int span = 3;
+                                int count = getItemCount();
+                                if(count<=0) return false;
+                                int col = pos % span;
+                                int lastRowStart = (count / span) * span;
+                                if(count % span ==0) lastRowStart = count - span;
+                                if(lastRowStart<0) lastRowStart=0;
+                                if(keyCode==KeyEvent.KEYCODE_DPAD_LEFT){
+                                    if(col==span-1 || pos==count-1) return true;
+                                }
+                                if(keyCode==KeyEvent.KEYCODE_DPAD_RIGHT){
+                                    if(col==0) return true;
+                                }
+                                if(keyCode==KeyEvent.KEYCODE_DPAD_UP && pos < span){
+                                    if(currentMode==ListMode.SEARCH && etSearch!=null) etSearch.requestFocus();
+                                    else if(findViewById(R.id.btnBackSearch)!=null) findViewById(R.id.btnBackSearch).requestFocus();
+                                    return true;
+                                }
+                                if(keyCode==KeyEvent.KEYCODE_DPAD_DOWN && pos >= lastRowStart){
+                                    if(pageBarLayout!=null && pageBarLayout.getVisibility()==View.VISIBLE && btnNext!=null) btnNext.requestFocus();
+                                    return true;
+                                }
+                            }
+                        }catch(Exception e){} return false;
+                    } : null);
+                }catch(Exception e){}
+                if(h.itemView!=null) h.itemView.setOnClickListener(v->{
+                    try{
+                        if(type.equals("SETTINGS")){ openSettingsDialog(); return; }
+                        if(type.equals("GENRE") || card.equals("genres")) openGenre(id, title);
+                        else if(type.equals("ACTOR")) openActorPage(o);
+                        else if(type.equals("FOLLOW_SHOW")){
+                            if(id!=0) openShowDetail(id);
+                        }
+                        else if(type.equals("HISTORY")){
+                            int episodeId = o.optInt("episode_id",0);
+                            int showId = o.optInt("id",0);
+                            long savedPos = o.optLong("progress",0);
+                            if(episodeId!=0) playEpisodeFiles(episodeId, title, showId, savedPos);
+                        }else if(type.equals("UP_NEXT")){
+                            int showId = o.optInt("show_id",0);
+                            if(showId!=0) openShowDetail(showId);
+                        }else if(id!=0) openShowDetail(id);
+                    }catch(Exception e){}
+                });
+            }catch(Exception e){}
+        }
+        public int getItemCount(){try{ return data==null?0:data.size(); }catch(Exception e){ return 0; }}
+        class M extends RecyclerView.ViewHolder{ImageView iv; TextView tv; ProgressBar progress; M(View v,ImageView i,TextView t, ProgressBar p){super(v); iv=i; tv=t; progress=p;}}
+    }
+    void openActorPage(JSONObject actor){
+        try{
+            if(actor==null ||!isAlive()) return;
+            Dialog d=new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            try{ if(d.getWindow()!=null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(24),dp(20),dp(24),dp(20)); root.setBackgroundColor(Color.parseColor("#090B10"));
+            ImageView iv=new ImageView(this); iv.setLayoutParams(new LinearLayout.LayoutParams(dp(190),dp(250))); ((LinearLayout.LayoutParams)iv.getLayoutParams()).gravity=Gravity.CENTER; iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            TextView tvName=new TextView(this); tvName.setTextColor(Color.WHITE); tvName.setTextSize(25); tvName.setGravity(Gravity.CENTER); tvName.setPadding(0,dp(16),0,dp(8));
+            TextView tvDesc=new TextView(this); tvDesc.setTextColor(Color.parseColor("#AAB2C0")); tvDesc.setTextSize(15); tvDesc.setGravity(Gravity.CENTER);
+            Button btnClose=new Button(this); btnClose.setText("رجوع"); btnClose.setFocusable(true); btnClose.setFocusableInTouchMode(true); applyFocus(btnClose);
+            tvName.setText(actor.optString("title","")); tvDesc.setText(actor.optString("description",""));
+            String img=getImage(actor); if(!img.isEmpty() && isAlive()) try{ Glide.with(this).load(img).centerCrop().transform(new RoundedCorners(dp(14))).into(iv); }catch(Exception e){}
+            btnClose.setOnClickListener(v->{ try{ d.dismiss(); }catch(Exception e){} });
+            root.addView(iv); root.addView(tvName); root.addView(tvDesc); root.addView(btnClose);
+            d.setContentView(root); d.show();
+            btnClose.requestFocus();
+        }catch(Exception e){}
+    }
+    // Show detail/season metadata: GET /shows/shows/dynamic/{showId}.
+    void openShowDetail(int showId){
+        try{
+            if(showId==0 ||!isAlive()) return;
+            Dialog d=new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            try{ if(d.getWindow()!=null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            LinearLayout root=new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(22),dp(18),dp(22),dp(18));
+            root.setBackgroundColor(Color.parseColor("#090B10"));
+            ScrollView scroll=new ScrollView(this);
+            scroll.setFocusable(false);
+            scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            LinearLayout inner=new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            inner.setFocusable(false);
+            inner.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            ImageView iv=new ImageView(this); iv.setLayoutParams(new LinearLayout.LayoutParams(dp(220),dp(320))); ((LinearLayout.LayoutParams)iv.getLayoutParams()).gravity=Gravity.CENTER; iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            TextView tvTitle=new TextView(this); tvTitle.setTextColor(Color.WHITE); tvTitle.setTextSize(26); tvTitle.setGravity(Gravity.CENTER); tvTitle.setTypeface(null, android.graphics.Typeface.BOLD); tvTitle.setPadding(0,dp(18),0,dp(10));
+            TextView tvDesc=new TextView(this); tvDesc.setTextColor(Color.parseColor("#AAB2C0")); tvDesc.setTextSize(16); tvDesc.setPadding(0,dp(10),0,dp(20));
+            HorizontalScrollView seasonScroll=new HorizontalScrollView(this);
+            seasonScroll.setFocusable(false);
+            seasonScroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            LinearLayout seasonBox=new LinearLayout(this);
+            seasonBox.setOrientation(LinearLayout.HORIZONTAL);
+            seasonBox.setPadding(0,10,0,10);
+            seasonBox.setFocusable(false);
+            seasonBox.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            seasonScroll.addView(seasonBox);
+            LinearLayout episodesBox=new LinearLayout(this);
+            episodesBox.setOrientation(LinearLayout.VERTICAL);
+            episodesBox.setFocusable(false);
+            episodesBox.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            TextView tvLoading=new TextView(this); tvLoading.setTextColor(Color.WHITE); tvLoading.setText("جاري التحميل...");
+            Button btnClose=new Button(this); btnClose.setText("رجوع"); btnClose.setFocusable(true); btnClose.setFocusableInTouchMode(true); applyFocus(btnClose);
+            btnClose.setOnClickListener(v->{ try{ d.dismiss(); }catch(Exception e){} });
+            inner.addView(iv); inner.addView(tvTitle); inner.addView(tvDesc); inner.addView(tvLoading); inner.addView(seasonScroll); inner.addView(episodesBox); inner.addView(btnClose);
+            scroll.addView(inner); root.addView(scroll); d.setContentView(root); d.show();
+            btnClose.post(()->{ try{ btnClose.requestFocus(); }catch(Exception e){} });
+            new Thread(()->{
+                try{
+                    String json=get(SHOW_ENDPOINT+showId);
+                    if(json==null || json.isEmpty()) throw new Exception("empty");
+                    JSONObject rootObj=new JSONObject(json);
+                    JSONObject postInfo=rootObj.optJSONObject("post_info"); if(postInfo==null) postInfo=rootObj;
+                    String title=postInfo.optString("title", rootObj.optString("title",""));
+                    String desc=postInfo.optString("description", rootObj.optString("description",""));
+                    String img=postInfo.optString("image", rootObj.optString("image",""));
+                    if(img.isEmpty()) img=postInfo.optString("background_image","");
+                    JSONArray seasons = extractSeasons(rootObj, postInfo);
+                    final String fTitle=title; final String fDesc=desc; final String fImg=img; final JSONArray fSeasons=seasons;
+                    final int movieEpisodeId = postInfo.optInt("episode_id", rootObj.optInt("episode_id",0));
+                    safeRun(()->{
+                        try{
+                            tvTitle.setText(fTitle); tvDesc.setText(fDesc);
+                            if(!fImg.isEmpty() && isAlive()) try{ Glide.with(this).load(fImg).centerCrop().transform(new RoundedCorners(dp(16))).into(iv); }catch(Exception e){}
+                            tvLoading.setText("");
+                            if(fSeasons.length()==0){
+                                loadSeasonEpisodes(showId, fTitle, fImg, -1, 1, episodesBox, scroll, tvLoading, movieEpisodeId, seasonBox);
+                            }else{
+                                seasonBox.removeAllViews();
+                                final int[] selectedSeasonIndex = {0};
+                                for(int i=0;i<fSeasons.length();i++){
+                                    try{
+                                        JSONObject s=fSeasons.getJSONObject(i); if(s==null) continue;
+                                        int seasonId = s.optInt("id", -1);
+                                        if(seasonId==-1) seasonId = s.optInt("season_id", -1);
+                                        int seasonNumber = i+1;
+                                        try{ seasonNumber = Integer.parseInt(s.optString("title",""+(i+1))); }catch(Exception e){ seasonNumber = i+1; }
+                                        String sTitle=s.optString("title",""); if(sTitle.isEmpty()) sTitle="موسم "+(i+1);
+                                        Button btn=new Button(this); btn.setText(sTitle); btn.setFocusable(true); btn.setFocusableInTouchMode(true); btn.setTextColor(Color.WHITE);
+                                        LinearLayout.LayoutParams seasonLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(50)); seasonLp.setMargins(dp(6),0,dp(6),0); btn.setLayoutParams(seasonLp);
+                                        final int finalIndex = i;
+                                        final int finalSeasonId=seasonId; final int finalSeasonNumber=seasonNumber;
+                                        btn.setOnFocusChangeListener((v,has)->{
+                                            boolean isSel = (selectedSeasonIndex[0]==finalIndex);
+                                            styleSeasonButton((Button)v, isSel, has);
+                                            if(has) try{ seasonScroll.post(()->seasonScroll.smoothScrollTo(v.getLeft()-100,0)); }catch(Exception e){}
+                                        });
+                                        styleSeasonButton(btn, i==0, false);
+                                        btn.setOnKeyListener((v,keyCode,event)->{
+                                            if(event.getAction()==KeyEvent.ACTION_DOWN && keyCode==KeyEvent.KEYCODE_DPAD_DOWN){
+                                                if(episodesBox.getChildCount()>0){
+                                                    for(int k=0;k<episodesBox.getChildCount();k++){
+                                                        View ch = episodesBox.getChildAt(k);
+                                                        if(ch instanceof Button && ch.isFocusable()){ ch.requestFocus(); return true; }
+                                                        if(ch instanceof LinearLayout){
+                                                            LinearLayout ll=(LinearLayout)ch;
+                                                            for(int kk=0;kk<ll.getChildCount();kk++){ View c2=ll.getChildAt(kk); if(c2 instanceof Button && c2.isFocusable()){ c2.requestFocus(); return true; } }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            return false;
+                                        });
+                                        btn.setOnClickListener(v->{
+                                            try{
+                                                selectedSeasonIndex[0]=finalIndex;
+                                                for(int k=0;k<seasonBox.getChildCount();k++){ View child=seasonBox.getChildAt(k); if(child instanceof Button){ boolean sel = (k==finalIndex); boolean foc = child.isFocused(); styleSeasonButton((Button)child, sel, foc); } }
+                                                loadSeasonEpisodes(showId, fTitle, fImg, finalSeasonId, finalSeasonNumber, episodesBox, scroll, tvLoading, 0, seasonBox);
+                                            }catch(Exception e){}
+                                        });
+                                        seasonBox.addView(btn);
+                                        if(i==0){ loadSeasonEpisodes(showId, fTitle, fImg, seasonId, seasonNumber, episodesBox, scroll, tvLoading, 0, seasonBox); }
+                                    }catch(Exception e){}
+                                }
+                                seasonBox.post(()->{ try{ if(seasonBox.getChildCount()>0) seasonBox.getChildAt(0).requestFocus(); }catch(Exception e){} });
+                            }
+                        }catch(Exception e){}
+                    });
+                }catch(Exception e){ safeRun(()-> { try{ tvLoading.setText("خطأ: "+e.getMessage()); }catch(Exception ee){} }); }
+            }).start();
+        }catch(Exception e){}
+    }
+    JSONArray extractSeasons(JSONObject root, JSONObject postInfo){
+        JSONArray seasons=null;
+        try{
+            if(root!=null) seasons=root.optJSONArray("seasons");
+            if(seasons==null && postInfo!=null) seasons=postInfo.optJSONArray("seasons");
+            if(seasons==null || seasons.length()==0){
+                JSONArray secs=null;
+                if(root!=null) secs=root.optJSONArray("sections");
+                if(secs==null && postInfo!=null) secs=postInfo.optJSONArray("sections");
+                if(secs!=null){
+                    JSONArray found=new JSONArray();
+                    for(int i=0;i<secs.length();i++){
+                        try{
+                            JSONObject s=secs.getJSONObject(i); if(s==null) continue;
+                            String t=s.optString("section_type","").toLowerCase();
+                            String title=s.optString("title","").toLowerCase();
+                            String ctype=s.optString("card_type","").toLowerCase();
+                            if(t.contains("season") || title.contains("موسم") || title.contains("season") || ctype.contains("season")){
+                                JSONArray d=s.optJSONArray("data");
+                                if(d!=null){ for(int k=0;k<d.length();k++){ try{ JSONObject o=d.getJSONObject(k); if(o!=null) found.put(o); }catch(Exception e){} } }
+                            }
+                        }catch(Exception e){}
+                    }
+                    if(found.length()>0) seasons=found;
+                }
+            }
+        }catch(Exception e){}
+        if(seasons==null) seasons=new JSONArray();
+        return seasons;
+    }
+
+    void scrollToVisible(final ScrollView scrollView, final View target){
+        try{
+            if(scrollView==null || target==null) return;
+            scrollView.post(()->{
+                try{
+                    int[] scrollLoc=new int[2];
+                    int[] targetLoc=new int[2];
+                    scrollView.getLocationOnScreen(scrollLoc);
+                    target.getLocationOnScreen(targetLoc);
+                    int targetTop = targetLoc[1] - scrollLoc[1] + scrollView.getScrollY();
+                    int targetBottom = targetTop + target.getHeight();
+                    int scrollH = scrollView.getHeight();
+                    int curScroll = scrollView.getScrollY();
+                    if(targetBottom > curScroll + scrollH - 150){
+                        scrollView.smoothScrollTo(0, targetBottom - scrollH + 200);
+                    } else if(targetTop < curScroll + 100){
+                        scrollView.smoothScrollTo(0, Math.max(0, targetTop - 150));
+                    }
+                }catch(Exception e){}
+            });
+        }catch(Exception e){}
+    }
+    Button createEpButton(String text, final ScrollView scrollView){
+        Button btnEp=new Button(this);
+        btnEp.setText(text);
+        btnEp.setFocusable(true);
+        btnEp.setFocusableInTouchMode(true);
+        btnEp.setTextColor(Color.WHITE);
+        btnEp.setTextSize(14);
+        btnEp.setMinHeight(dp(56));
+        btnEp.setPadding(dp(16),dp(12),dp(16),dp(12));
+        GradientDrawable normal=new GradientDrawable();
+        normal.setColor(Color.parseColor("#1A1A1A"));
+        normal.setCornerRadius(dp(8));
+        normal.setStroke(dp(2), Color.parseColor("#333333"));
+        GradientDrawable focused=new GradientDrawable();
+        focused.setColor(Color.parseColor("#222222"));
+        focused.setCornerRadius(dp(8));
+        focused.setStroke(dp(3), Color.parseColor("#E50914"));
+        btnEp.setBackground(normal);
+        btnEp.setOnFocusChangeListener((v,has)->{
+            try{
+                v.setBackground(has?focused:normal);
+                if(has){
+                    if(Build.VERSION.SDK_INT>=21) v.setElevation(dp(10));
+                    scrollToVisible(scrollView, v);
+                }else{
+                    if(Build.VERSION.SDK_INT>=21) v.setElevation(0f);
+                }
+            }catch(Exception e){}
+        });
+        LinearLayout.LayoutParams prm=new LinearLayout.LayoutParams(-1,dp(56));
+        prm.setMargins(0,dp(8),0,dp(8));
+        btnEp.setLayoutParams(prm);
+        return btnEp;
+    }
+
+    // Episode lists come from the dynamic show response; playable files are fetched separately.
+    void loadSeasonEpisodes(int showId, String showTitle, String showImage, int seasonId, int seasonNumber, LinearLayout episodesBox, ScrollView scrollView, TextView tvLoading, int movieEpId, LinearLayout seasonBoxRef){
+        try{
+            if(episodesBox==null) return;
+            episodesBox.removeAllViews();
+            TextView tv=new TextView(this); tv.setTextColor(Color.GRAY); tv.setText(seasonId==-1?"جاري تحميل الفلم...":"جاري تحميل موسم "+seasonNumber+"..."); episodesBox.addView(tv);
+            new Thread(()->{
+                try{
+                    JSONArray episodes=null, videos=null;
+                    if(seasonId==-1 && movieEpId!=0){
+                        try{ String jf=get(EPISODE_FILES_ENDPOINT+movieEpId+"/files"); if(jf!=null){ JSONObject jfObj=new JSONObject(jf); videos=jfObj.optJSONArray("videos"); episodes=jfObj.optJSONArray("episodes"); } }catch(Exception e){}
+                    }else{
+                        String[] urlsToTry = {SHOW_ENDPOINT+showId+"?season_id="+seasonId,SHOW_ENDPOINT+showId+"?season_id="+seasonNumber};
+                        for(String url : urlsToTry){
+                            if(episodes!=null && episodes.length()>0) break;
+                            try{
+                                String json=get(url); if(json==null) continue; JSONObject root=new JSONObject(json); JSONObject postInfo=root.optJSONObject("post_info"); if(postInfo==null) postInfo=root;
+                                episodes=postInfo.optJSONArray("episodes"); if(episodes==null) episodes=root.optJSONArray("episodes");
+                                if(episodes==null) episodes=postInfo.optJSONArray("data"); if(episodes==null) episodes=root.optJSONArray("data");
+                                videos=postInfo.optJSONArray("videos"); if(videos==null) videos=root.optJSONArray("videos");
+                                if((episodes==null || episodes.length()==0) && (videos==null || videos.length()==0)){
+                                    JSONArray secs=root.optJSONArray("sections"); if(secs==null) secs=postInfo.optJSONArray("sections");
+                                    if(secs!=null){
+                                        JSONArray foundEps=new JSONArray();
+                                        for(int i=0;i<secs.length();i++){
+                                            try{ JSONObject sec=secs.getJSONObject(i); if(sec==null) continue; String sectionType=sec.optString("section_type","").toLowerCase(); boolean isEpisodeSection = sectionType.contains("episode") || sectionType.contains("video") || sec.has("episodes"); if(isEpisodeSection){ JSONArray d=sec.optJSONArray("data"); if(d!=null){ for(int k=0;k<d.length();k++){ try{ JSONObject item=d.getJSONObject(k); if(item!=null && item.optInt("id",0)>0) foundEps.put(item); }catch(Exception e){} } } } }catch(Exception e){}
+                                        }
+                                        if(foundEps.length()>0) episodes=foundEps;
+                                    }
+                                }
+                            }catch(Exception e){}
+                        }
+                    }
+                    final JSONArray fVideos=videos; final JSONArray fEps=episodes; final int fSeasonNumber=seasonNumber; final int fMovieEpId=movieEpId; final String fShowTitle=showTitle==null?"":showTitle; final String fShowImage=showImage==null?"":showImage;
+                    safeRun(()->{
+                        try{
+                            episodesBox.removeAllViews();
+                            if(seasonId==-1 && fMovieEpId!=0){
+                                    Button btn=createEpButton("مشاهدة الفيلم", scrollView);
+                                    setVectorIcon(btn,"play",true,Color.WHITE);
+                                btn.setOnClickListener(v->{ try{ playEpisodeFiles(fMovieEpId, "فلم", showId, 0); }catch(Exception e){} });
+                                episodesBox.addView(btn);
+                                btn.postDelayed(()->{ try{ btn.requestFocus(); }catch(Exception e){} },200);
+                            }else if(fVideos!=null && fVideos.length()>0 && (fEps==null || fEps.length()==0)){
+                                Button btn=createEpButton("مشاهدة الفيلم ("+fVideos.length()+" جودات)", scrollView);
+                                setVectorIcon(btn,"play",true,Color.WHITE);
+                                btn.setOnClickListener(v->{ try{ if(fMovieEpId!=0) playEpisodeFiles(fMovieEpId, "فلم", showId, 0); else openPlayer(fVideos, null, "فلم", showId, fMovieEpId, fShowTitle, fShowImage, 1, fSeasonNumber); }catch(Exception e){} });
+                                episodesBox.addView(btn);
+                                btn.postDelayed(()->{ try{ btn.requestFocus(); }catch(Exception e){} },200);
+                            }else if(fEps!=null && fEps.length()>0){
+                                List<JSONObject> fullList=new ArrayList<>(); for(int i=0;i<fEps.length();i++){ try{ fullList.add(fEps.getJSONObject(i)); }catch(Exception e){} }
+                                if(fullList.size()<=60){
+                                    TextView tvS=new TextView(this); tvS.setTextColor(Color.parseColor("#AAAAAA")); tvS.setText("حلقات موسم "+fSeasonNumber+" ("+fullList.size()+")"); tvS.setPadding(0,10,0,10); tvS.setFocusable(false); episodesBox.addView(tvS);
+                                    Button firstBtn=null;
+                                    for(int i=0;i<fullList.size();i++){
+                                        try{
+                                            JSONObject ep=fullList.get(i); if(ep==null) continue;
+                                            int epId=ep.optInt("id"); String epTitle=ep.optString("title",""); if(epTitle.isEmpty()) epTitle="حلقة "+ep.optInt("episode_number", i+1);
+                                            Button btnEp=createEpButton(epTitle, scrollView);
+                                            final int fid=epId; final String ftitle=epTitle;
+                                            btnEp.setOnClickListener(v->{ try{ playEpisodeFiles(fid, ftitle, showId, 0); }catch(Exception e){} });
+                                            episodesBox.addView(btnEp);
+                                            if(i==0) firstBtn=btnEp;
+                                        }catch(Exception e){}
+                                    }
+                                    if(firstBtn!=null){
+                                        final Button fb=firstBtn;
+                                        fb.postDelayed(()->{ try{ fb.requestFocus(); scrollToVisible(scrollView, fb); }catch(Exception e){} },300);
+                                    }
+                                }else{
+                                    int pageSize=30; int totalPages=(int)Math.ceil(fullList.size()/(float)pageSize);
+                                    TextView tvS=new TextView(this); tvS.setTextColor(Color.parseColor("#AAAAAA")); tvS.setText("حلقات موسم "+fSeasonNumber+" ("+fullList.size()+") - "+totalPages+" صفحات"); tvS.setPadding(0,10,0,10); tvS.setFocusable(false); episodesBox.addView(tvS);
+                                    LinearLayout pageBarEp=new LinearLayout(this); pageBarEp.setOrientation(LinearLayout.HORIZONTAL); pageBarEp.setGravity(Gravity.CENTER); pageBarEp.setPadding(0,10,0,10); pageBarEp.setFocusable(false); pageBarEp.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                                    Button btnPrevEp=new Button(this); btnPrevEp.setText("السابق"); Button btnNextEp=new Button(this); btnNextEp.setText("التالي"); TextView tvPageEp=new TextView(this); tvPageEp.setTextColor(Color.WHITE); tvPageEp.setGravity(Gravity.CENTER); tvPageEp.setPadding(20,0,20,0); tvPageEp.setTextSize(14); tvPageEp.setTypeface(null, android.graphics.Typeface.BOLD);
+                                    applyFocus(btnPrevEp); applyFocus(btnNextEp); pageBarEp.addView(btnPrevEp); pageBarEp.addView(tvPageEp); pageBarEp.addView(btnNextEp); episodesBox.addView(pageBarEp);
+                                    LinearLayout epContainer=new LinearLayout(this); epContainer.setOrientation(LinearLayout.VERTICAL); epContainer.setFocusable(false); epContainer.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS); episodesBox.addView(epContainer);
+                                    final int[] curPage={1};
+                                    Runnable showPage=()->{
+                                        epContainer.removeAllViews();
+                                        int start=(curPage[0]-1)*pageSize; int end=Math.min(start+pageSize, fullList.size());
+                                        List<JSONObject> sub=new ArrayList<>(fullList.subList(start,end));
+                                        tvPageEp.setText("صفحة "+curPage[0]+" / "+totalPages+" ("+(start+1)+"-"+end+")");
+                                        Button firstInPage=null;
+                                        for(int i=0;i<sub.size();i++){
+                                            try{
+                                                JSONObject ep=sub.get(i); if(ep==null) continue;
+                                                int epId=ep.optInt("id"); String epTitle=ep.optString("title",""); if(epTitle.isEmpty()) epTitle="حلقة "+ep.optInt("episode_number", start+i+1);
+                                                Button btnEp=createEpButton(epTitle, scrollView);
+                                                final int fid=epId; final String ftitle=epTitle;
+                                                btnEp.setOnClickListener(v->{ try{ playEpisodeFiles(fid, ftitle, showId, 0); }catch(Exception e){} });
+                                                epContainer.addView(btnEp);
+                                                if(i==0) firstInPage=btnEp;
+                                            }catch(Exception e){}
+                                        }
+                                        scrollView.post(()->scrollView.smoothScrollTo(0, pageBarEp.getTop()));
+                                        if(firstInPage!=null){
+                                            final Button fb=firstInPage;
+                                            fb.postDelayed(()->{ try{ fb.requestFocus(); scrollToVisible(scrollView, fb); }catch(Exception e){} },300);
+                                        }
+                                    };
+                                    btnNextEp.setOnClickListener(v->{ if(curPage[0]<totalPages){ curPage[0]++; showPage.run(); } }); btnPrevEp.setOnClickListener(v->{ if(curPage[0]>1){ curPage[0]--; showPage.run(); } });
+                                    showPage.run();
+                                }
+                            }
+                        }catch(Exception e){}
+                    });
+                }catch(Exception e){ safeRun(()->{ try{ episodesBox.removeAllViews(); TextView tvErr=new TextView(this); tvErr.setTextColor(Color.WHITE); tvErr.setText("خطأ: "+e.getMessage()); episodesBox.addView(tvErr); }catch(Exception ee){} }); }
+            }).start();
+        }catch(Exception e){}
+    }
+    void loadSeasonEpisodes(int showId, String showTitle, String showImage, int seasonId, int seasonNumber, LinearLayout episodesBox, ScrollView scrollView, TextView tvLoading, int movieEpId){
+        loadSeasonEpisodes(showId, showTitle, showImage, seasonId, seasonNumber, episodesBox, scrollView, tvLoading, movieEpId, null);
+    }
+
+    // Playback sources and subtitle tracks: GET /shows/episodes/{episodeId}/files.
+    void playEpisodeFiles(int episodeId, String title, int showId, long seekPos){
+        try{
+            if(episodeId==0) return;
+            if(isPlayerDialogOpen) return;
+            long now = System.currentTimeMillis();
+            if(now - lastVideoOpenTime < 1200) return;
+            lastVideoOpenTime = now;
+            new Thread(()->{
+                try{
+                    String json=get(EPISODE_FILES_ENDPOINT+episodeId+"/files");
+                    if(json==null) throw new Exception("empty files");
+                    JSONObject root=new JSONObject(json);
+                    JSONArray videos=root.optJSONArray("videos"); JSONArray subs=root.optJSONArray("subtitles");
+                    String showTitle = root.optString("show_title",""); if(showTitle.isEmpty()) showTitle=title==null?"":title;
+                    String image = root.optString("image","");
+                    if(videos!=null && videos.length()>0){
+                        String fShowTitle = showTitle; String fImage = image;
+                        safeRun(()-> { try{ openPlayer(videos, subs, title, showId, episodeId, fShowTitle, fImage, 1, 1, seekPos); }catch(Exception e){} });
+                    }else{ safeRun(()-> { try{ Toast.makeText(this,"لا يوجد رابط - "+episodeId,Toast.LENGTH_SHORT).show(); }catch(Exception e){} }); }
+                }catch(Exception e){ safeRun(()-> { try{ Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show(); }catch(Exception ee){} }); }
+            }).start();
+        }catch(Exception e){}
+    }
+    void playEpisodeFiles(int episodeId, String title){ try{ playEpisodeFiles(episodeId, title, 0, 0); }catch(Exception e){} }
+    void openPlayer(JSONArray videosArr, JSONArray subsArr, String title, int showId, int episodeId, String showTitle, String image, int epNumber, int seasonNumber){ try{ openPlayer(videosArr, subsArr, title, showId, episodeId, showTitle, image, epNumber, seasonNumber, getSavedPosition(episodeId)); }catch(Exception e){} }
+    void openPlayer(JSONArray videosArr, JSONArray subsArr, String title, int showId, int episodeId, String showTitle, String image, int epNumber, int seasonNumber, long seekTo){
+        try{
+            if(!isAlive() || videosArr==null || videosArr.length()==0) return;
+            if(isPlayerDialogOpen) return;
+            isPlayerDialogOpen = true;
+            Dialog d=new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            try{ if(d.getWindow()!=null) d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            FrameLayout root=new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
+            root.setKeepScreenOn(true);
+            PlayerView playerView=new PlayerView(this);
+            playerView.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
+            playerView.setUseController(true);
+            playerView.setControllerShowTimeoutMs(4000);
+            playerView.setControllerHideOnTouch(true);
+            playerView.setFocusable(true);
+            playerView.setFocusableInTouchMode(true);
+            playerView.setKeepScreenOn(true);
+            playerView.setControllerAutoShow(true);
+            LinearLayout topBar=new LinearLayout(this); topBar.setOrientation(LinearLayout.HORIZONTAL); topBar.setGravity(Gravity.CENTER_VERTICAL); topBar.setPadding(20,20,20,20); topBar.setBackgroundColor(Color.parseColor("#CC000000"));
+            FrameLayout.LayoutParams topLp=new FrameLayout.LayoutParams(-1,-2); topLp.gravity=Gravity.TOP; topBar.setLayoutParams(topLp);
+            TextView tvTitle=new TextView(this); tvTitle.setText(title==null?"":title); tvTitle.setTextColor(Color.WHITE); tvTitle.setTextSize(14); tvTitle.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            topBar.addView(tvTitle);
+            Button btnQuality=new Button(this); btnQuality.setText("جودة"); btnQuality.setTextColor(Color.WHITE); btnQuality.setFocusable(true); btnQuality.setFocusableInTouchMode(true); btnQuality.setTextSize(12);
+            Button btnSub=new Button(this); Button btnPlus=new Button(this); Button btnMinus=new Button(this);
+            boolean hasSubs = subsArr!=null && subsArr.length()>0; String subText = hasSubs? "عربي ✓" : "لا ترجمة";
+            btnSub.setText(subText); btnSub.setTextColor(Color.WHITE); btnSub.setFocusable(true); btnSub.setFocusableInTouchMode(true); btnSub.setTextSize(12);
+            btnPlus.setText("A+"); btnPlus.setTextColor(Color.WHITE); btnPlus.setFocusable(true); btnPlus.setFocusableInTouchMode(true); btnPlus.setTextSize(12);
+            btnMinus.setText("A-"); btnMinus.setTextColor(Color.WHITE); btnMinus.setFocusable(true); btnMinus.setFocusableInTouchMode(true); btnMinus.setTextSize(12);
+            applyPlayerFocus(btnQuality, Color.parseColor("#E50914"));
+            applyPlayerFocus(btnSub, Color.parseColor("#333333"));
+            applyPlayerFocus(btnPlus, Color.parseColor("#333333"));
+            applyPlayerFocus(btnMinus, Color.parseColor("#333333"));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2); lp.setMargins(8,0,0,0);
+            btnSub.setLayoutParams(lp); btnPlus.setLayoutParams(lp); btnMinus.setLayoutParams(lp);
+            if(!hasSubs){ btnSub.setAlpha(0.3f); btnSub.setEnabled(false); btnSub.setFocusable(false); btnPlus.setAlpha(0.3f); btnPlus.setEnabled(false); btnPlus.setFocusable(false); btnMinus.setAlpha(0.3f); btnMinus.setEnabled(false); btnMinus.setFocusable(false); }
+            topBar.addView(btnQuality);
+            topBar.addView(btnSub);
+            topBar.addView(btnPlus);
+            topBar.addView(btnMinus);
+            root.addView(playerView);
+            root.addView(topBar);
+            d.setContentView(root);
+            d.show();
+            root.requestFocus();
+            DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
+            try{ trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredTextLanguage("ar").setPreferredTextRoleFlags(C.ROLE_FLAG_SUBTITLE)); }catch(Exception e){}
+            ExoPlayer player=new ExoPlayer.Builder(this).setTrackSelector(trackSelector).build();
+            playerView.setPlayer(player);
+            if(playerView.getSubtitleView()!=null){
+                try{
+                    playerView.getSubtitleView().setVisibility(View.VISIBLE);
+                    playerView.getSubtitleView().setBottomPaddingFraction(0.08f);
+                    playerView.getSubtitleView().setPadding(20,0,20,80);
+                    CaptionStyleCompat style = new CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null);
+                    playerView.getSubtitleView().setStyle(style);
+                }catch(Exception e){}
+            }
+            final boolean[] subEnabled={prefs!=null? prefs.getBoolean("sub_enabled", true) : true};
+            final int[] currentIdx={0};
+            final float[] subSize={prefs!=null? prefs.getFloat("sub_size", 20f) : 20f};
+            final JSONArray finalSubs = subsArr; final JSONArray finalVideos = videosArr;
+            if(playerView.getSubtitleView()!=null){ try{ playerView.getSubtitleView().setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subSize[0]); }catch(Exception e){} }
+            playerView.setControllerVisibilityListener(new PlayerView.ControllerVisibilityListener() {
+                @Override
+                public void onVisibilityChanged(int visibility) {
+                    try {
+                        if (visibility == View.VISIBLE) topBar.setVisibility(View.VISIBLE);
+                        else topBar.setVisibility(View.GONE);
+                    } catch (Exception e) {}
+                }
+            });
+            DialogInterface.OnKeyListener remoteFix = new DialogInterface.OnKeyListener(){
+                @Override
+                public boolean onKey(DialogInterface dialog,int keyCode,KeyEvent event){
+                    try{
+                        if(event.getAction()==KeyEvent.ACTION_DOWN){
+                            try{ playerView.showController(); topBar.setVisibility(View.VISIBLE); }catch(Exception e){}
+                            int kf10=prefs.getInt("key_seek_forward_10",-1);
+                            int kb10=prefs.getInt("key_seek_back_10",-1);
+                            int kf30=prefs.getInt("key_seek_forward_30",-1);
+                            int kb30=prefs.getInt("key_seek_back_30",-1);
+                            int kPlay=prefs.getInt("key_play_pause",-1);
+                            int kSub=prefs.getInt("key_toggle_sub",-1);
+                            int kQual=prefs.getInt("key_quality",-1);
+                            int kPlus=prefs.getInt("key_sub_plus",-1);
+                            int kMinus=prefs.getInt("key_sub_minus",-1);
+                            if(keyCode==kf10 && kf10!=-1){ player.seekTo(player.getCurrentPosition()+10000); return true; }
+                            if(keyCode==kb10 && kb10!=-1){ player.seekTo(Math.max(0,player.getCurrentPosition()-10000)); return true; }
+                            if(keyCode==kf30 && kf30!=-1){ player.seekTo(player.getCurrentPosition()+30000); return true; }
+                            if(keyCode==kb30 && kb30!=-1){ player.seekTo(Math.max(0,player.getCurrentPosition()-30000)); return true; }
+                            if(keyCode==kPlay && kPlay!=-1){ if(player.isPlaying()) player.pause(); else player.play(); return true; }
+                            if(keyCode==kSub && kSub!=-1){ btnSub.performClick(); return true; }
+                            if(keyCode==kQual && kQual!=-1){ btnQuality.performClick(); return true; }
+                            if(keyCode==kPlus && kPlus!=-1){ btnPlus.performClick(); return true; }
+                            if(keyCode==kMinus && kMinus!=-1){ btnMinus.performClick(); return true; }
+
+                            View focused = null; try{ focused = d.getCurrentFocus(); }catch(Exception e){}
+                            boolean isTopBtn = false; try{ if(focused!=null && focused.getParent()==topBar) isTopBtn=true; }catch(Exception e){}
+                            if(!isTopBtn && (keyCode==KeyEvent.KEYCODE_DPAD_CENTER || keyCode==KeyEvent.KEYCODE_ENTER || keyCode==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode==KeyEvent.KEYCODE_NUMPAD_ENTER)){
+                                if(player.isPlaying()) player.pause(); else player.play();
+                                return true;
+                            }
+                            if(keyCode==KeyEvent.KEYCODE_BACK || keyCode==KeyEvent.KEYCODE_ESCAPE){
+                                d.dismiss();
+                                return true;
+                            }
+                        }
+                    }catch(Exception e){}
+                    return false;
+                }
+            };
+            d.setOnKeyListener(remoteFix);
+            playerView.setOnClickListener(v->{ try{ playerView.showController(); topBar.setVisibility(View.VISIBLE); }catch(Exception e){} });
+            if(finalVideos.length()>0){
+                try{
+                    JSONObject jo=finalVideos.getJSONObject(0); if(jo!=null){ String url=jo.optString("url",""); if(url.isEmpty()) url=jo.optString("file",""); String q=jo.optString("quality","720p"); btnQuality.setText(q==null?"720p":q);
+                    MediaItem item=buildMediaItem(url, finalSubs, subEnabled[0]); player.setMediaItem(item); player.prepare();
+                    if(seekTo>0) try{ player.seekTo(seekTo); }catch(Exception e){}
+                    player.play();
+                    playerView.postDelayed(()->{ try{ playerView.showController(); topBar.setVisibility(View.VISIBLE); }catch(Exception e){} },300);
+                    }
+                }catch(Exception e){}
+            }
+            Runnable saveProgressRunnable = new Runnable(){
+                @Override public void run(){
+                    try{
+                        if(player!=null && player.isPlaying()){
+                            long pos = player.getCurrentPosition(); long dur = player.getDuration();
+                            if(pos>0 && dur>0) saveToHistory(showId, episodeId, showTitle==null?"":showTitle, title==null?"":title, image==null?"":image, pos, dur, epNumber, seasonNumber);
+                        }
+                        if(isAlive() && isPlayerDialogOpen) progressHandler.postDelayed(this, 5000);
+                    }catch(Exception e){}
+                }
+            };
+            progressHandler.post(saveProgressRunnable);
+            btnQuality.setOnClickListener(v->{
+                try{
+                    playerView.showController();
+                    Dialog qd=new Dialog(MainActivity.this); LinearLayout l=new LinearLayout(MainActivity.this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(20,20,20,20); l.setBackgroundColor(Color.parseColor("#121212"));
+                    for(int i=0;i<finalVideos.length();i++){
+                        try{
+                            JSONObject jo=finalVideos.getJSONObject(i); if(jo==null) continue; String url=jo.optString("url",""); if(url.isEmpty()) url=jo.optString("file",""); String q=jo.optString("quality","720p"); final String fu=url; final int idx=i; final String fq=q==null?"720p":q;
+                            Button b=new Button(MainActivity.this); b.setText(fq + (idx==currentIdx[0]?" ✓":"")); b.setFocusable(true); b.setFocusableInTouchMode(true); applyListFocus(b);
+                            b.setOnClickListener(v2->{ try{ currentIdx[0]=idx; long pos=player.getCurrentPosition(); MediaItem item=buildMediaItem(fu, finalSubs, subEnabled[0]); player.setMediaItem(item); player.prepare(); player.seekTo(pos); player.play(); btnQuality.setText(fq); if(prefs!=null) prefs.edit().putString("last_quality", fq).apply(); qd.dismiss(); playerView.showController(); }catch(Exception e){} });
+                            l.addView(b);
+                        }catch(Exception e){}
+                    }
+                    qd.setContentView(l); qd.show();
+                }catch(Exception e){}
+            });
+            if(hasSubs){
+                btnSub.setOnClickListener(v->{
+                    try{
+                        playerView.showController();
+                        subEnabled[0]=!subEnabled[0]; if(prefs!=null) prefs.edit().putBoolean("sub_enabled", subEnabled[0]).apply();
+                        ((Button)v).setText(subEnabled[0]? "عربي ON" : "عربي OFF");
+                        long pos=player.getCurrentPosition(); String curUrl=""; try{ curUrl=finalVideos.getJSONObject(currentIdx[0]).optString("url",""); if(curUrl.isEmpty()) curUrl=finalVideos.getJSONObject(currentIdx[0]).optString("file",""); }catch(Exception e){}
+                        MediaItem item = subEnabled[0]? buildMediaItem(curUrl, finalSubs, true) : buildMediaItem(curUrl, null, false);
+                        player.setMediaItem(item); player.prepare(); player.seekTo(pos); player.play();
+                    }catch(Exception e){}
+                });
+                View.OnClickListener sizeListener = v->{
+                    try{
+                        playerView.showController();
+                        if(v==btnPlus) subSize[0]+=2; else if(subSize[0]>12) subSize[0]-=2;
+                        if(playerView.getSubtitleView()!=null) playerView.getSubtitleView().setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subSize[0]);
+                        if(prefs!=null) prefs.edit().putFloat("sub_size", subSize[0]).apply();
+                    }catch(Exception e){}
+                };
+                btnPlus.setOnClickListener(sizeListener); btnMinus.setOnClickListener(sizeListener);
+            }
+            d.setOnDismissListener(dialog->{
+                try{
+                    isPlayerDialogOpen = false;
+                    progressHandler.removeCallbacksAndMessages(null);
+                }catch(Exception e){}
+                try{ long pos = player.getCurrentPosition(); long dur = player.getDuration(); if(pos>0 && dur>0) saveToHistory(showId, episodeId, showTitle==null?"":showTitle, title==null?"":title, image==null?"":image, pos, dur, epNumber, seasonNumber); }catch(Exception e){}
+                try{ player.release(); }catch(Exception e){}
+                try{ getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }catch(Exception e){}
+            });
+        }catch(Exception e){ isPlayerDialogOpen = false; try{ Toast.makeText(this,"Player: "+e.getMessage(),Toast.LENGTH_LONG).show(); }catch(Exception ee){} }
+    }
+    void openPlayer(JSONArray videosArr, JSONArray subsArr, String title){ try{ openPlayer(videosArr, subsArr, title, 0, 0, title, "", 1, 1, 0); }catch(Exception e){} }
+}
